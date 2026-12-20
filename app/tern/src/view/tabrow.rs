@@ -71,7 +71,7 @@ pub(super) fn keys(doc: &Document, root: NodeId) -> String {
 }
 
 enum Action {
-	Click(u64, Modifiers, u32),
+	Click(u64, List, NodeId, Modifiers),
 	Activate(u64),
 	Close(u64),
 }
@@ -79,11 +79,9 @@ enum Action {
 pub(super) fn listen(doc: &mut Document, owner: NodeId) {
 	doc.on_action::<Action>(owner, |doc, action| {
 		match *action {
-			Action::Click(tab, mods, clicks) => super::defer(doc, move |app| {
-				if let Some(index) = app.session.tab_index(tab) {
-					tabbar::click(app, index, mods, clicks);
-				}
-			}),
+			Action::Click(tab, list, root, mods) => {
+				super::defer(doc, move |app| tabbar::click(app, tab, list, root, mods));
+			},
 			Action::Activate(tab) => super::defer(doc, move |app| {
 				if let Some(index) = app.session.tab_index(tab) {
 					app.session.select_tab(index);
@@ -109,6 +107,9 @@ fn press(doc: &mut Document, ev: &mut Event, tab: u64, list: List) {
 	let mut event = ev.clone();
 	super::defer(doc, move |app| {
 		if let Some(index) = app.session.tab_index(tab) {
+			if event.kind == EventKind::PointerDown {
+				tabbar::note_press(app, tab, &event);
+			}
 			tabbar::tab_press(app, index, &mut event);
 			if list == List::Vertical {
 				tabdrag::arm(app, list, tab, &event);
@@ -133,24 +134,27 @@ pub(super) fn mount(doc: &mut Document, parent: NodeId, tab: u64, list: List) ->
 		});
 	}
 	doc.on_event(root, EventKind::PointerDown, move |doc, ev| {
-		if list == List::Bar
-			&& ev.button == PointerButton::Primary
-			&& !(cfg!(target_os = "macos") && ev.mods.secondary)
+		let direct = doc.direct(ev.pointer);
+		if ev.button == PointerButton::Primary
+			&& (direct || (list == List::Bar && !(cfg!(target_os = "macos") && ev.mods.secondary)))
 		{
-			// The strip selects on click, unless the press becomes a drag.
+			// The strip selects on click. A finger may be starting a pan.
 			let event = ev.clone();
-			super::defer(doc, move |app| tabdrag::arm(app, list, tab, &event));
-		} else if !doc.direct(ev.pointer) || ev.button != PointerButton::Primary {
-			// A finger on the vertical list may be starting a pan.
+			super::defer(doc, move |app| {
+				tabbar::note_press(app, tab, &event);
+				if !direct {
+					tabdrag::arm(app, list, tab, &event);
+				}
+			});
+		} else {
 			press(doc, ev, tab, list);
 		}
 	});
 	doc.on_event(root, EventKind::Click, move |doc, ev| {
-		if list == List::Bar {
-			doc.emit(root, Action::Click(tab, ev.mods, ev.clicks));
-		} else if doc.direct(ev.pointer) {
+		if list == List::Vertical && doc.direct(ev.pointer) {
 			press(doc, ev, tab, list);
 		}
+		doc.emit(root, Action::Click(tab, list, root, ev.mods));
 	});
 	tabcard::watch(doc, root, tab, list);
 	panedrag::attach_tab(doc, root, tab);

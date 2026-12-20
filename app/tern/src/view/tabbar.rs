@@ -319,10 +319,17 @@ pub struct Tabbar {
 	/// The tabs picked together by Shift- and ⌘-clicks (Ctrl on PCs), by
 	/// id, as last picked ([`picked`] says which still hold).
 	picked:         Vec<u64>,
+	/// A plain press or completed click in either tab list.
+	rename_click:   Option<RenameClick>,
 	/// The New tab button's block strip.
 	pub(super) add: super::addstrip::AddStrip,
 	/// A request for the next layout pass, consumed by [`follow`].
 	reveal:         Option<Reveal>,
+}
+
+enum RenameClick {
+	Pressed { tab: u64, second: bool },
+	Clicked(u64),
 }
 
 enum Reveal {
@@ -655,6 +662,20 @@ pub fn color(ui: &mut Document, root: NodeId, color: Option<TabColor>) {
 	}
 }
 
+/// The platform counts presses, including modified or canceled ones. Only
+/// a completed plain click on this same tab can make this the second press.
+pub(super) fn note_press(app: &mut Tern, tab: u64, ev: &Event) {
+	let second = ev.clicks >= 2
+		&& matches!(app.tabbar.rename_click, Some(RenameClick::Clicked(id)) if id == tab);
+	let plain = ev.button == PointerButton::Primary && ev.mods == Modifiers::default();
+	app.tabbar.rename_click = plain.then_some(RenameClick::Pressed { tab, second });
+}
+
+/// A lifted tab can still click if it never leaves its slot.
+pub(super) const fn reset_rename_click(app: &mut Tern) {
+	app.tabbar.rename_click = None;
+}
+
 /// A press on tab `index`: the middle button closes it; any other
 /// activates it, and the secondary button then opens its menu.
 ///
@@ -664,8 +685,7 @@ pub fn color(ui: &mut Document, root: NodeId, color: Option<TabColor>) {
 ///
 /// A single press [`Session::holds_press`] (another session's tab, set to
 /// stay) only flashes the tab (its menu would be the current tab's); a
-/// double click switches. A plain double click on any other tab opens its
-/// rename field ([`menus::rename`]).
+/// double click switches. Renaming waits for the completed [`click`].
 ///
 /// [`Session::holds_press`]: crate::session::Session::holds_press
 pub fn tab_press(app: &mut Tern, index: usize, ev: &mut Event) {
@@ -677,10 +697,12 @@ pub fn tab_press(app: &mut Tern, index: usize, ev: &mut Event) {
 		}
 		return;
 	}
-	let holds = app.session.holds_press(index);
-	if ev.clicks < 2 && holds {
-		flash(app, ev.current);
-		return;
+	if app.session.holds_press(index) {
+		reset_rename_click(app);
+		if ev.clicks < 2 {
+			flash(app, ev.current);
+			return;
+		}
 	}
 	let secondary =
 		ev.button == PointerButton::Secondary || (cfg!(target_os = "macos") && ev.mods.secondary);
@@ -702,12 +724,6 @@ pub fn tab_press(app: &mut Tern, index: usize, ev: &mut Event) {
 		return;
 	}
 	select(app, index);
-	if ev.clicks >= 2
-		&& !holds
-		&& !(ev.mods.shift || ev.mods.primary || ev.mods.secondary || ev.mods.alt)
-	{
-		menus::rename(app);
-	}
 }
 
 /// Selects tab `index` for a press on it (the strip, the tab list) or a
@@ -719,21 +735,32 @@ pub(super) fn select(app: &mut Tern, index: usize) {
 	app.render();
 }
 
-/// A click on tab `index` in the strip: with Shift or ⌘ (Ctrl on PCs) it
-/// picks the tab with others ([`pick`]), else it selects the tab alone; a
-/// plain double click opens its rename field ([`menus::rename`]). A Mac's
-/// ⌃-click opened the tab's menu on the press ([`tab_press`]) and keeps what
-/// that picked.
-pub(super) fn click(app: &mut Tern, index: usize, mods: Modifiers, clicks: u32) {
-	if !(cfg!(target_os = "macos") && mods.secondary) {
-		if pick(app, index, mods) {
+/// The strip selects or picks on click; the vertical list already did so
+/// in [`tab_press`]. Both rename only on the second completed plain click.
+pub(super) fn click(app: &mut Tern, tab: u64, list: List, root: NodeId, mods: Modifiers) {
+	let press = app.tabbar.rename_click.take();
+	if list == List::Bar {
+		let Some(index) = app.session.tab_index(tab) else {
 			return;
+		};
+		// A Mac's ⌃-click opened the tab's menu on the press.
+		if !(cfg!(target_os = "macos") && mods.secondary) {
+			if pick(app, index, mods) {
+				return;
+			}
+			app.tabbar.picked.clear();
 		}
-		app.tabbar.picked.clear();
+		select(app, index);
 	}
-	select(app, index);
-	if clicks >= 2 && !(mods.shift || mods.primary || mods.secondary || mods.alt) {
-		menus::rename(app);
+	if let Some(RenameClick::Pressed { tab: pressed, second }) = press
+		&& pressed == tab
+		&& mods == Modifiers::default()
+	{
+		if second {
+			menus::rename_tab(app, tab, root);
+		} else {
+			app.tabbar.rename_click = Some(RenameClick::Clicked(tab));
+		}
 	}
 }
 
@@ -2781,35 +2808,161 @@ mod tests {
 		assert_eq!(app.session.nav.active, active, "the open tab stays open");
 	}
 
-	/// Double-clicking a tab in the strip opens the inline rename popover.
-	#[test]
-	fn double_clicking_a_tab_opens_rename_popover() {
-		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+	fn tabs(settings: Settings) -> Tern {
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
 		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		app.session.new_tab();
 		app.render();
 		app.ui.update(1000.0);
-		let id = app.session.tabs[0].id;
-		let node = tab_nodes(&app)
-			.into_iter()
-			.find_map(|(t, n)| (t == id).then_some(n))
-			.expect("tab button");
-		let c = app.ui.rect(node).raw().center();
-		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
-		for clicks in [1, 2] {
-			app.ui.handle_input(InputEvent::PointerDown {
-				x: c.x,
-				y: c.y,
-				button,
-				clicks,
-				pointer,
-				mods,
-			});
-			app.drain_deferred();
-			app.ui
-				.handle_input(InputEvent::PointerUp { x: c.x, y: c.y, button, pointer, mods });
-			app.drain_deferred();
-			app.render();
-		}
+		app
+	}
+
+	fn press_at(app: &mut Tern, pos: Vec2, clicks: u32, mods: Modifiers) {
+		app.ui.handle_input(InputEvent::PointerDown {
+			x: pos.x,
+			y: pos.y,
+			button: PointerButton::Primary,
+			clicks,
+			pointer: Pointer::MOUSE,
+			mods,
+		});
+		app.drain_deferred();
+	}
+
+	fn release_at(app: &mut Tern, pos: Vec2, mods: Modifiers) {
+		app.ui.handle_input(InputEvent::PointerUp {
+			x: pos.x,
+			y: pos.y,
+			button: PointerButton::Primary,
+			pointer: Pointer::MOUSE,
+			mods,
+		});
+		app.drain_deferred();
+		app.render();
+	}
+
+	fn click_at(app: &mut Tern, pos: Vec2, clicks: u32, mods: Modifiers) {
+		press_at(app, pos, clicks, mods);
+		release_at(app, pos, mods);
+	}
+
+	#[test]
+	fn double_clicking_an_inactive_tab_renames_that_tab() {
+		let mut app = tabs(Settings::default());
+		let active = app.session.nav.active;
+		let other = 1 - active;
+		let node = button(&app, app.session.tabs[other].id).expect("inactive tab");
+		let pos = app.ui.rect(node).raw().center();
+		let mods = Modifiers::default();
+		click_at(&mut app, pos, 1, mods);
+		assert_eq!(app.session.nav.active, other);
+		assert!(!menus::editing(&app), "one click only selects");
+		click_at(&mut app, pos, 2, mods);
 		assert!(menus::editing(&app), "double click opens the rename field");
+		app.ui.handle_input(InputEvent::Text("api".to_owned()));
+		app.drain_deferred();
+		app.ui.handle_input(InputEvent::KeyDown {
+			key: Key::Enter,
+			mods,
+			repeat: false,
+			physical: Default::default(),
+		});
+		app.drain_deferred();
+		assert!(!menus::editing(&app));
+		assert_eq!(app.session.tabs[other].name.as_deref(), Some("api"));
+		assert_eq!(app.session.tabs[active].name, None);
+	}
+
+	#[test]
+	fn rename_needs_two_plain_clicks_on_the_same_tab() {
+		let mut app = tabs(Settings::default());
+		let [a, b] = [0, 1].map(|i| {
+			let node = button(&app, app.session.tabs[i].id).expect("tab");
+			app.ui.rect(node).raw().center()
+		});
+		let plain = Modifiers::default();
+		let shift = Modifiers { shift: true, ..plain };
+		click_at(&mut app, a, 1, shift);
+		click_at(&mut app, a, 2, plain);
+		assert!(!menus::editing(&app), "the first click was modified");
+		click_at(&mut app, a, 1, plain);
+		click_at(&mut app, b, 2, plain);
+		assert!(!menus::editing(&app), "the first click was on a different tab");
+		click_at(&mut app, b, 1, plain);
+		press_at(&mut app, b, 2, shift);
+		release_at(&mut app, b, plain);
+		assert!(!menus::editing(&app), "Shift was held on the second press");
+	}
+
+	#[test]
+	fn dragging_or_canceling_a_second_vertical_press_does_not_rename() {
+		use crate::{settings::TabOrientation, view::vtabs};
+
+		let mut app = tabs(Settings { tabs: TabOrientation::Vertical, ..Settings::default() });
+		let id = app.session.tabs[0].id;
+		let row = vtabs::row(&app, id).expect("first row");
+		let pos = app.ui.rect(row).raw().center();
+		let mods = Modifiers::default();
+		let pointer = Pointer::MOUSE;
+		click_at(&mut app, pos, 1, mods);
+		assert!(!menus::editing(&app));
+		press_at(&mut app, pos, 2, mods);
+		assert!(!menus::editing(&app), "the second press may still be canceled");
+		app.ui
+			.handle_input(InputEvent::PointerCancel { id: pointer.id });
+		app.drain_deferred();
+		assert!(!menus::editing(&app));
+
+		// A short drag that returns to the same slot still sends Click.
+		click_at(&mut app, pos, 1, mods);
+		press_at(&mut app, pos, 2, mods);
+		for y in [pos.y + 6.0, pos.y] {
+			app.ui
+				.handle_input(InputEvent::PointerMove { x: pos.x, y, pointer, mods });
+			app.drain_deferred();
+		}
+		release_at(&mut app, pos, mods);
+		assert!(!menus::editing(&app), "lifting without reordering does not rename");
+
+		click_at(&mut app, pos, 1, mods);
+		press_at(&mut app, pos, 2, mods);
+		let next = vtabs::row(&app, app.session.tabs[1].id).expect("second row");
+		let to = app.ui.rect(next).raw().center();
+		app.ui
+			.handle_input(InputEvent::PointerMove { x: to.x, y: to.y, pointer, mods });
+		app.drain_deferred();
+		release_at(&mut app, to, mods);
+		assert_eq!(app.session.tabs[1].id, id, "the drag reordered the tabs");
+		assert!(!menus::editing(&app), "dragging does not rename");
+	}
+
+	#[test]
+	fn double_clicking_a_vertical_tab_with_stay_only_switches_sessions() {
+		use crate::{
+			settings::{CrossSessionClick, TabOrientation},
+			view::vtabs,
+		};
+
+		let settings = Settings {
+			tabs: TabOrientation::Vertical,
+			cross_session_click: CrossSessionClick::Stay,
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		let first = app.session.space;
+		let id = app.session.tabs[0].id;
+		let other = app.session.new_space(Some("other".to_owned()));
+		app.render();
+		app.ui.update(1000.0);
+		let row = vtabs::row(&app, id).expect("other session's row");
+		let pos = app.ui.rect(row).raw().center();
+		let mods = Modifiers::default();
+		click_at(&mut app, pos, 1, mods);
+		assert_eq!(app.session.space, other);
+		assert!(!menus::editing(&app));
+		click_at(&mut app, pos, 2, mods);
+		assert_eq!(app.session.space, first);
+		assert!(!menus::editing(&app), "switching sessions must not focus rename");
 	}
 }

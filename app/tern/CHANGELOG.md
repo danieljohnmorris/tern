@@ -101,6 +101,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
+- Dragging a tab or clicking again after a Shift-click no longer opens the rename field by mistake
 - A disconnected host with a long name no longer pushes its Retry button out of the vertical tab list, where it covered and blurred a browser block beside the sidebar
 
 #### Carly
