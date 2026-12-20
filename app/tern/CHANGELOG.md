@@ -60,6 +60,10 @@ versions (`src/changelog.rs`).
 - Language servers stay running for 60 seconds after the last file or plugin query closes, so you can reopen or query without a restart (Settings › Files & Editor › Language Servers (LSP) › Idle timeout)
 - Copy stays in reach as you scroll through long code blocks, and right-clicking Markdown highlights the block Copy will put on the clipboard
 
+#### Tabs
+
+- Inactive colored tabs show a tint instead of a dot on desktop; selected tabs in Rail and the vertical list keep their dot, as does the phone drawer
+
 ### Fixed
 
 - On touch screens, tapping Latest right after flicking up through a chat or terminal kept scrolling up instead of going back to the newest output
