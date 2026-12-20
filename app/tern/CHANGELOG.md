@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Changed
+
+#### Tabs
+
+- Inactive colored tabs show a tint instead of a dot on desktop; selected tabs in Rail and the vertical list keep their dot, as does the phone drawer
+
 ### Fixed
 
 - Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)
