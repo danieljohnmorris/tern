@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Tabs
+
+- **Tab groups**: organize tabs into named, colored groups you can collapse, expand and drag together in the tab bar, Rail and vertical list
+
 ### Fixed
 
 - Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)
