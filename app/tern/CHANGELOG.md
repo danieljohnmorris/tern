@@ -39,6 +39,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
+- **Tab groups**: organize tabs into named, colored groups you can collapse, expand and drag together in the tab bar, Rail and vertical list
 - **Agent activity in tabs**: side tabs and Rail can say under a tab's name what its agent reports doing while it works or waits on you (Settings › Appearance › Show agent activity in tabs)
 
 #### Plugins

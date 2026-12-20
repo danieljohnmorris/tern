@@ -1183,7 +1183,7 @@ fn render_strip(app: &mut Tern, visible: bool) {
 				<div class="tp-card" role="option" aria-selected="false"
 					aria-label={format!("{title}{}", deck::spoken(&deck.cards))}
 					title={tr!("stage.peek.tab_menu_f10", key_title = title.as_str())}
-					data-tc={tab.color.map(|color| color.key())}
+					data-tc={s.effective_tab_color(tab).map(|color| color.key())}
 					class:cur={index == s.nav.active} class:alert={s.tab_alert(tab).is_some()}
 					on:pointerdown={|doc, ev| menu_press(doc, ev)}
 					on:click={|doc, ev| click(doc, ev)}>
@@ -1284,7 +1284,7 @@ fn render_grid(app: &mut Tern, visible: bool) {
 						for (index, caption, height, boxes) in tabs, key = s.tabs[index].id {
 							<div key-scope=tabs class="tp-tab" role="group"
 								aria-label={&caption}
-								data-tc={s.tabs[index].color.map(|color| color.key())}
+								data-tc={s.effective_tab_color(&s.tabs[index]).map(|color| color.key())}
 								class:cur={index == s.nav.active}>
 								<div ref={&mut view} class="tp-tv">
 									for (target, rect, deck, title, alert) in block_rows(s, &s.tabs[index], &boxes), key = target.pane {
