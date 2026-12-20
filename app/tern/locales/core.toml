@@ -41105,3 +41105,6 @@ ur = "github|actions|ci|workflows|runs|checks|builds|گِٹ ہب|ایکشنز|و
 vi = "github|actions|ci|quy trình|workflow|lần chạy|kiểm tra|build"
 zh-Hans = "工作流|运行|检查|构建|持续集成|github|actions|ci|workflows|runs|checks|builds"
 zh-Hant = "github|actions|ci|workflows|runs|checks|builds|工作流程|執行|檢查|建置"
+
+[core.commands.close_window_end_sessions]
+en = "Close Window & End Sessions"

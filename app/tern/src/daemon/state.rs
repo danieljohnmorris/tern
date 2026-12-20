@@ -1087,8 +1087,13 @@ pub(super) fn clean_resume_dir(dir: &Path) {
 
 /// What a restored login shell (its `args` run no command) is typed at its
 /// first prompt to run again `command`, the command line it was running:
-/// the line as it was, when [`restartable`]. `None` when `args` run a
+/// the line verbatim, when [`restartable`]. `None` when `args` run a
 /// command (`-c`: [`rerun`] runs it again) or the line is not restartable.
+///
+/// Exact conversation resume happens earlier via OSC 7577 ([`plan_resume`])
+/// or saved chat handles ([`relaunch`] / [`typed_reopen`]). Without a saved
+/// session ID, the fallback keeps the command verbatim rather than guessing
+/// `--continue` / `--last` across multiple panes in the same project.
 pub(super) fn typed_rerun(args: &[String], command: Option<&str>) -> Option<String> {
 	if args.iter().any(|a| a == "-c") {
 		return None;
@@ -1100,8 +1105,10 @@ pub(super) fn typed_rerun(args: &[String], command: Option<&str>) -> Option<Stri
 /// one simple command (no list, pipe, redirection, substitution, variable
 /// or control character, which could do more than start it) whose program
 /// is interactive and does nothing until asked: an agent CLI, a terminal
-/// editor, a monitor, a pager, lazygit. Builds, servers and scripts are
-/// not: running them again unasked could repeat what they did.
+/// editor, a monitor, a pager, lazygit. Builds, servers, scripts and
+/// non-interactive one-shot agent subcommands (`opencode run`, `codex exec`,
+/// `claude -p`, `gemini -p`) are not: running them again unasked could repeat
+/// what they did.
 pub(super) fn restartable(line: &str) -> bool {
 	use crate::program::Program;
 	if line.trim().is_empty()
@@ -1110,19 +1117,28 @@ pub(super) fn restartable(line: &str) -> bool {
 		}) {
 		return false;
 	}
-	let Some(name) = tern_lens::command::program_name(line) else {
+	let Some(parsed) =
+		tern_lens::command::Command::parse(&stencil_term::Invocation { line, cwd: None })
+	else {
 		return false;
 	};
-	let name = name.to_lowercase();
+	let name = parsed.program.to_lowercase();
 	match Program::named(&name) {
-		Program::Claude
-		| Program::Codex
-		| Program::Omp
-		| Program::Hermes
-		| Program::Gemini
+		Program::Claude => !parsed.flag(&["-p", "--print"]),
+		Program::Codex => {
+			let sub =
+				parsed.sub(&["-C", "--cd", "-m", "--model", "-p", "--profile", "-c", "--config"]);
+			!matches!(sub, Some("exec" | "e"))
+		},
+		Program::Opencode => {
+			let sub = parsed.sub(&["-m", "--model", "-s", "--session", "--agent", "--log-level"]);
+			!matches!(sub, Some("run"))
+		},
+		Program::Gemini => !parsed.flag(&["-p", "--prompt"]),
+		Program::Omp => !parsed.flag(&["-p", "--print"]),
+		Program::Hermes
 		| Program::Copilot
 		| Program::CursorAgent
-		| Program::Opencode
 		| Program::Antigravity
 		| Program::Agent
 		| Program::Vim
@@ -2664,13 +2680,32 @@ mod tests {
 			"emacs -nw notes.org",
 		] {
 			assert!(restartable(line) || line.starts_with("tern acp"), "{line:?}");
-			// An agent pane whose chat reported no session runs it again.
+			// An agent pane whose chat reported no session runs it again verbatim
+			// without guessing `--continue` / `--last` across sibling panes.
 			let args = own(&["-l", "-c", line]);
 			assert_eq!(rerun("/bin/zsh", &args), Some(args.clone()), "{line:?}");
-			// A shell that was running it gets it typed again.
+			// A shell that was running it gets it typed again verbatim.
 			assert_eq!(typed_rerun(&own(&["-l"]), Some(line)).is_some(), restartable(line));
 		}
+		// Without a saved session handle, agent CLIs stay verbatim and preserve
+		// exact shell argument bytes (including quoted internal whitespace).
 		assert_eq!(typed_rerun(&own(&["-l"]), Some("claude")).as_deref(), Some("claude"));
+		assert_eq!(
+			typed_rerun(&own(&["-l"]), Some("codex -C '/tmp/my  repo'")).as_deref(),
+			Some("codex -C '/tmp/my  repo'")
+		);
+		assert_eq!(typed_rerun(&own(&["-l"]), Some("FOO=1 codex")).as_deref(), Some("FOO=1 codex"));
+		assert_eq!(
+			typed_rerun(&own(&["-l"]), Some("codex resume abc")).as_deref(),
+			Some("codex resume abc")
+		);
+		assert_eq!(typed_rerun(&own(&["-l"]), Some("opencode")).as_deref(), Some("opencode"));
+		assert_eq!(typed_rerun(&own(&["-l"]), Some("gemini")).as_deref(), Some("gemini"));
+		assert_eq!(typed_rerun(&own(&["-l"]), Some("omp")).as_deref(), Some("omp"));
+		assert_eq!(
+			typed_rerun(&own(&["-l"]), Some("/opt/homebrew/bin/nvim notes.md")).as_deref(),
+			Some("/opt/homebrew/bin/nvim notes.md")
+		);
 		for line in [
 			"",
 			"make deploy",
@@ -2686,6 +2721,10 @@ mod tests {
 			"less x > y",
 			"claude\nmake",
 			"ssh host",
+			"opencode run \"Explain this repository\"",
+			"codex exec \"fix tests\"",
+			"claude -p \"summarize\"",
+			"gemini -p \"summarize\"",
 		] {
 			assert!(!restartable(line), "{line:?}");
 			assert_eq!(rerun("/bin/zsh", &own(&["-l", "-c", line])), None, "{line:?}");

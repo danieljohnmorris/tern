@@ -369,7 +369,8 @@ fn build_menu_bar(app: &Tern, mac: bool) -> Menu {
 				.separator(),
 		),
 	)
-	.item(cmd_item(Command::ClosePane));
+	.item(cmd_item(Command::ClosePane))
+	.item(cmd_item(Command::CloseWindowEndSessions));
 	if !mac {
 		file_menu = file_menu.separator().item(named_cmd_item(
 			SETTINGS_ITEM,

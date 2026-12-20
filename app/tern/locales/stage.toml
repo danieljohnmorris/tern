@@ -57125,3 +57125,9 @@ ur = "یہ پین جگایا نہیں جا سکا"
 vi = "Không thể đánh thức khung này"
 zh-Hans = "无法唤醒此窗格"
 zh-Hant = "無法喚醒此窗格"
+
+[stage.ask.window_end_programs]
+en = "Sessions not open in another window end at once, without saving anything."
+
+[stage.ask.window_end_shells]
+en = "Sessions not open in another window end."
