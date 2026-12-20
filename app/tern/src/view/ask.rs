@@ -409,7 +409,7 @@ pub fn quit(app: &mut Tern, host: HostId, targets: super::procs::Targets, force:
 /// What closing `target` does to the window's programs, host by host:
 /// nothing to say of anything but a window that closes for good.
 fn fate_of(app: &Tern, target: guard::Target) -> CloseFate {
-	if target == guard::Target::Window && super::windows::close_ends_sessions(app) {
+	if target == guard::Target::WindowEnd {
 		app.session.close_fate()
 	} else {
 		CloseFate::default()
@@ -448,7 +448,7 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		(guard::Target::Pane(_), 1) => String::from("block"),
 		(guard::Target::Tab(_), 1) => String::from("tab"),
 		(guard::Target::Space(_), 1) => String::from("session"),
-		(guard::Target::Window, _) => String::from("window"),
+		(guard::Target::Window | guard::Target::WindowEnd, _) => String::from("window"),
 		(guard::Target::Pane(_), n) => format!("{n} blocks"),
 		(guard::Target::Tab(_), n) => format!("{n} tabs"),
 		(guard::Target::Space(_), n) => format!("{n} sessions"),
@@ -458,35 +458,28 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		[one] => Some(tr!("stage.ask.is_running", one = AsRef::<str>::as_ref(&one))),
 		many => Some(tr!("stage.ask.programs_running", many_len = many.len())),
 	};
-	// Closing the last window quits the app, which keeps its programs; any
-	// other window ends those nobody else holds ([`super::windows::close`]).
-	let window = target == guard::Target::Window;
-	let keeps = window && !super::windows::close_ends_sessions(app);
-	let fate = fate_of(app, target);
-	let ends = if window {
-		guard::blocks(app, target)
-			.into_iter()
-			.filter(|&id| fate.ends.contains(&hosts::host_of(id)))
-			.filter_map(|id| app.session.pane(id))
-			.any(Pane::runs_program)
-	} else {
-		!running.is_empty()
-	};
-	let mut details: Vec<String> = Vec::new();
-	if keeps {
-		details.push(tr!("stage.ask.keeps_programs").into_owned());
-	} else if fate.stays.is_empty() || !fate.ends.is_empty() {
-		let end = if ends {
-			tr!("stage.ask.programs_end")
+	// Normal window close detaches from the daemon and keeps programs running;
+	// explicit `Target::WindowEnd` ends sessions not mirrored in another window.
+	let keeps = target == guard::Target::Window && app.session.attached();
+	let detail = if keeps {
+		tr!("stage.ask.keeps_programs")
+	} else if target == guard::Target::WindowEnd {
+		if running.is_empty() {
+			tr!("stage.ask.window_end_shells")
 		} else {
-			tr!("stage.ask.shells_end")
-		};
-		details.push(end.into_owned());
-	}
+			tr!("stage.ask.window_end_programs")
+		}
+	} else if running.is_empty() {
+		tr!("stage.ask.shells_end")
+	} else {
+		tr!("stage.ask.programs_end")
+	};
+	let fate = fate_of(app, target);
+	let mut details = vec![detail.into_owned()];
 	if !fate.stays.is_empty() {
 		details.push(if fate.ends.is_empty() && !fate.keeping.is_empty() {
 			let who = viewers(&fate.keeping);
-			tr!("stage.ask.viewed_keeps", who = &who)
+			tr!("stage.ask.viewed_keeps", who = &who).into_owned()
 		} else {
 			let names: Vec<&str> = fate
 				.stays
@@ -495,17 +488,18 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 				.map(|host| host.name.as_str())
 				.collect();
 			let host = names.join(", ");
-			tr!("stage.ask.host_keeps", host = &host)
+			tr!("stage.ask.host_keeps", host = &host).into_owned()
 		});
 	}
 	if !fate.losing.is_empty() {
 		let who = viewers(&fate.losing);
-		details.push(tr!("stage.ask.viewed_ends", who = &who));
+		details.push(tr!("stage.ask.viewed_ends", who = &who).into_owned());
 	}
 	let detail = details.join(" ");
 	if let Some(open) = app.asks.closing.take() {
 		open.close(&mut app.ui);
 	}
+	let ends = !keeps && !running.is_empty();
 	let panel = app.regions.panel;
 	let handle = Dialog::new(tr!("stage.ask.close", what = AsRef::<str>::as_ref(&what)))
 		.alert()
