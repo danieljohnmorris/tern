@@ -203,6 +203,7 @@ pub fn attach(ui: &mut Document, host: NodeId, list: List) {
 	});
 	ui.on_event(host, EventKind::PointerCancel, |doc, _| {
 		super::defer(doc, |app| {
+			tabbar::reset_rename_click(app);
 			cancel(app);
 		});
 	});
@@ -396,6 +397,7 @@ fn follow(app: &mut Tern, list: List, x: f32, y: f32) {
 			return;
 		}
 		p.lifted = true;
+		tabbar::reset_rename_click(app);
 		end_landing(app);
 		if list == List::Bar {
 			// The strip's last motion would hold the tab where it plays.

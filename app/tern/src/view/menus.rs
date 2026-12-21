@@ -1840,7 +1840,7 @@ pub fn rename(app: &mut Tern) {
 /// Opens the shared rename field for a tab, active or not, at its card,
 /// offering the name Tidy tab title would give it
 /// ([`crate::session::Session::tidy_name`]) when that is another.
-fn rename_tab(app: &mut Tern, id: u64, anchor: NodeId) {
+pub(super) fn rename_tab(app: &mut Tern, id: u64, anchor: NodeId) {
 	close(app);
 	let Some(tab) = app.session.tab_by_id(id) else {
 		return;
