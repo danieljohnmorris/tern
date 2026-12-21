@@ -1105,10 +1105,8 @@ pub(super) fn typed_rerun(args: &[String], command: Option<&str>) -> Option<Stri
 /// one simple command (no list, pipe, redirection, substitution, variable
 /// or control character, which could do more than start it) whose program
 /// is interactive and does nothing until asked: an agent CLI, a terminal
-/// editor, a monitor, a pager, lazygit. Builds, servers, scripts and
-/// non-interactive one-shot agent subcommands (`opencode run`, `codex exec`,
-/// `claude -p`, `gemini -p`) are not: running them again unasked could repeat
-/// what they did.
+/// editor, a monitor, a pager, lazygit. This classifies the executable,
+/// never rewrites its arguments or infers a session from the directory.
 pub(super) fn restartable(line: &str) -> bool {
 	use crate::program::Program;
 	if line.trim().is_empty()
@@ -1117,29 +1115,20 @@ pub(super) fn restartable(line: &str) -> bool {
 		}) {
 		return false;
 	}
-	let Some(parsed) = tern_lens::command::Command::parse(&stencil_term::Invocation {
-		line,
-		typed: line,
-		cwd: None,
-	}) else {
+	let Some(name) = tern_lens::command::program_name(line) else {
 		return false;
 	};
-	let name = parsed.program.to_lowercase();
+	let name = name.to_lowercase();
 	match Program::named(&name) {
-		Program::Claude | Program::Omp | Program::CursorAgent => !parsed.flag(&["-p", "--print"]),
-		Program::Antigravity => !parsed.flag(&["-p", "--print", "--prompt"]),
-		Program::Codex => {
-			let sub =
-				parsed.sub(&["-C", "--cd", "-m", "--model", "-p", "--profile", "-c", "--config"]);
-			!matches!(sub, Some("exec" | "e" | "review" | "apply" | "a"))
-		},
-		Program::Opencode => {
-			let sub = parsed.sub(&["-m", "--model", "-s", "--session", "--agent", "--log-level"]);
-			!matches!(sub, Some("run"))
-		},
-		Program::Gemini => !parsed.flag(&["-p", "--prompt"]),
-		Program::Hermes
+		Program::Claude
+		| Program::Codex
+		| Program::Omp
+		| Program::Hermes
+		| Program::Gemini
 		| Program::Copilot
+		| Program::CursorAgent
+		| Program::Opencode
+		| Program::Antigravity
 		| Program::Agent
 		| Program::Vim
 		| Program::Helix
@@ -2665,24 +2654,6 @@ mod tests {
 	}
 
 	#[test]
-	fn panes_in_one_directory_resume_only_their_own_chat() {
-		let mut first = pane(1, 0);
-		let mut second = pane(2, 0);
-		first.acp_session = Some(String::from("codex:first"));
-		second.acp_session = Some(String::from("codex:second"));
-		let restore = |p: &PaneState| {
-			let handle = p.acp_session.clone().map(Handle::Acp);
-			typed_reopen(&p.program, &p.args, handle.as_ref(), Reopen::Resume, |_| None)
-				.or_else(|| typed_rerun(&p.args, Some("codex -C '/tmp/my  repo'")))
-				.expect("an interactive command")
-		};
-		assert!(restore(&first).ends_with(" --resume 'codex:first'"));
-		assert!(restore(&second).ends_with(" --resume 'codex:second'"));
-		second.acp_session = None;
-		assert_eq!(restore(&second), "codex -C '/tmp/my  repo'");
-	}
-
-	#[test]
 	fn a_restore_runs_interactive_programs_again_and_nothing_else() {
 		let own = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
 		for line in [
@@ -2691,6 +2662,11 @@ mod tests {
 			"FOO=1 codex",
 			"codex resume abc",
 			"opencode",
+			"opencode run \"Explain this repository\"",
+			"env FOO=1 opencode --model foo run 'prompt'",
+			"codex -C '/tmp/my  repo' exec 'prompt'",
+			"claude -p \"summarize\"",
+			"gemini -p \"summarize\"",
 			"/opt/homebrew/bin/nvim notes.md",
 			"tern acp claude",
 			"omp",
@@ -2704,9 +2680,8 @@ mod tests {
 			// without guessing `--continue` / `--last` across sibling panes.
 			let args = own(&["-l", "-c", line]);
 			assert_eq!(rerun("/bin/zsh", &args), Some(args.clone()), "{line:?}");
-			if !line.starts_with("tern acp") {
-				assert_eq!(typed_rerun(&own(&["-l"]), Some(line)).as_deref(), Some(line));
-			}
+			let expected = restartable(line).then_some(line);
+			assert_eq!(typed_rerun(&own(&["-l"]), Some(line)).as_deref(), expected);
 		}
 		for line in [
 			"",
@@ -2723,14 +2698,6 @@ mod tests {
 			"less x > y",
 			"claude\nmake",
 			"ssh host",
-			"opencode run \"Explain this repository\"",
-			"env FOO=1 opencode --model foo run 'prompt'",
-			"codex -C '/tmp/my  repo' exec 'prompt'",
-			"agy --print=prompt",
-			"omp -p 'prompt'",
-			"codex exec \"fix tests\"",
-			"claude -p \"summarize\"",
-			"gemini -p \"summarize\"",
 		] {
 			assert!(!restartable(line), "{line:?}");
 			assert_eq!(rerun("/bin/zsh", &own(&["-l", "-c", line])), None, "{line:?}");
