@@ -534,8 +534,10 @@ impl Session {
 		for group in &self.groups {
 			let mut tabs = self.tabs.iter().filter(|t| t.space == group.space);
 			let member = |t: &Tab| t.group == Some(group.id);
-			debug_assert!(tabs.any(member), "empty group {}", group.id);
-			debug_assert!(!tabs.skip_while(|t| member(t)).any(member), "split group {}", group.id);
+			let has_member = tabs.any(member);
+			debug_assert!(has_member, "empty group {}", group.id);
+			let split = tabs.skip_while(|t| member(t)).any(member);
+			debug_assert!(!split, "split group {}", group.id);
 		}
 	}
 }
