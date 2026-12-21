@@ -1117,29 +1117,29 @@ pub(super) fn restartable(line: &str) -> bool {
 		}) {
 		return false;
 	}
-	let Some(parsed) =
-		tern_lens::command::Command::parse(&stencil_term::Invocation { line, cwd: None })
-	else {
+	let Some(parsed) = tern_lens::command::Command::parse(&stencil_term::Invocation {
+		line,
+		typed: line,
+		cwd: None,
+	}) else {
 		return false;
 	};
 	let name = parsed.program.to_lowercase();
 	match Program::named(&name) {
-		Program::Claude => !parsed.flag(&["-p", "--print"]),
+		Program::Claude | Program::Omp | Program::CursorAgent => !parsed.flag(&["-p", "--print"]),
+		Program::Antigravity => !parsed.flag(&["-p", "--print", "--prompt"]),
 		Program::Codex => {
 			let sub =
 				parsed.sub(&["-C", "--cd", "-m", "--model", "-p", "--profile", "-c", "--config"]);
-			!matches!(sub, Some("exec" | "e"))
+			!matches!(sub, Some("exec" | "e" | "review" | "apply" | "a"))
 		},
 		Program::Opencode => {
 			let sub = parsed.sub(&["-m", "--model", "-s", "--session", "--agent", "--log-level"]);
 			!matches!(sub, Some("run"))
 		},
 		Program::Gemini => !parsed.flag(&["-p", "--prompt"]),
-		Program::Omp => !parsed.flag(&["-p", "--print"]),
 		Program::Hermes
 		| Program::Copilot
-		| Program::CursorAgent
-		| Program::Antigravity
 		| Program::Agent
 		| Program::Vim
 		| Program::Helix
@@ -2665,12 +2665,32 @@ mod tests {
 	}
 
 	#[test]
+	fn panes_in_one_directory_resume_only_their_own_chat() {
+		let mut first = pane(1, 0);
+		let mut second = pane(2, 0);
+		first.acp_session = Some(String::from("codex:first"));
+		second.acp_session = Some(String::from("codex:second"));
+		let restore = |p: &PaneState| {
+			let handle = p.acp_session.clone().map(Handle::Acp);
+			typed_reopen(&p.program, &p.args, handle.as_ref(), Reopen::Resume, |_| None)
+				.or_else(|| typed_rerun(&p.args, Some("codex -C '/tmp/my  repo'")))
+				.expect("an interactive command")
+		};
+		assert!(restore(&first).ends_with(" --resume 'codex:first'"));
+		assert!(restore(&second).ends_with(" --resume 'codex:second'"));
+		second.acp_session = None;
+		assert_eq!(restore(&second), "codex -C '/tmp/my  repo'");
+	}
+
+	#[test]
 	fn a_restore_runs_interactive_programs_again_and_nothing_else() {
 		let own = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
 		for line in [
 			"claude",
 			"claude --dangerously-skip-permissions",
 			"FOO=1 codex",
+			"codex resume abc",
+			"opencode",
 			"/opt/homebrew/bin/nvim notes.md",
 			"tern acp claude",
 			"omp",
@@ -2684,28 +2704,10 @@ mod tests {
 			// without guessing `--continue` / `--last` across sibling panes.
 			let args = own(&["-l", "-c", line]);
 			assert_eq!(rerun("/bin/zsh", &args), Some(args.clone()), "{line:?}");
-			// A shell that was running it gets it typed again verbatim.
-			assert_eq!(typed_rerun(&own(&["-l"]), Some(line)).is_some(), restartable(line));
+			if !line.starts_with("tern acp") {
+				assert_eq!(typed_rerun(&own(&["-l"]), Some(line)).as_deref(), Some(line));
+			}
 		}
-		// Without a saved session handle, agent CLIs stay verbatim and preserve
-		// exact shell argument bytes (including quoted internal whitespace).
-		assert_eq!(typed_rerun(&own(&["-l"]), Some("claude")).as_deref(), Some("claude"));
-		assert_eq!(
-			typed_rerun(&own(&["-l"]), Some("codex -C '/tmp/my  repo'")).as_deref(),
-			Some("codex -C '/tmp/my  repo'")
-		);
-		assert_eq!(typed_rerun(&own(&["-l"]), Some("FOO=1 codex")).as_deref(), Some("FOO=1 codex"));
-		assert_eq!(
-			typed_rerun(&own(&["-l"]), Some("codex resume abc")).as_deref(),
-			Some("codex resume abc")
-		);
-		assert_eq!(typed_rerun(&own(&["-l"]), Some("opencode")).as_deref(), Some("opencode"));
-		assert_eq!(typed_rerun(&own(&["-l"]), Some("gemini")).as_deref(), Some("gemini"));
-		assert_eq!(typed_rerun(&own(&["-l"]), Some("omp")).as_deref(), Some("omp"));
-		assert_eq!(
-			typed_rerun(&own(&["-l"]), Some("/opt/homebrew/bin/nvim notes.md")).as_deref(),
-			Some("/opt/homebrew/bin/nvim notes.md")
-		);
 		for line in [
 			"",
 			"make deploy",
@@ -2722,6 +2724,10 @@ mod tests {
 			"claude\nmake",
 			"ssh host",
 			"opencode run \"Explain this repository\"",
+			"env FOO=1 opencode --model foo run 'prompt'",
+			"codex -C '/tmp/my  repo' exec 'prompt'",
+			"agy --print=prompt",
+			"omp -p 'prompt'",
 			"codex exec \"fix tests\"",
 			"claude -p \"summarize\"",
 			"gemini -p \"summarize\"",

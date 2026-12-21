@@ -21,10 +21,8 @@
 //! it in a window of its own, `launch`). Quitting keeps
 //! every window's sessions in the daemon for the next launch, each window
 //! leaving it as it quits rather than as the process exits
-//! (`leave_daemon`), as does
-//! closing the last window, which
-//! quits the app. Closing a window while others stay open closes it for
-//! good ([`close`]): its programs end and it does not come back. Only the
+//! (`leave_daemon`), as does closing any window. Only Close Window & End
+//! Sessions ends programs, and only when no other window shows them. Only the
 //! first window carries the Stencil account and the updater. Each window's
 //! title is its session's name, so Mission Control and the Window menu tell
 //! them apart.
@@ -955,42 +953,25 @@ pub fn open_keys() -> Vec<String> {
 	})
 }
 
-/// Window `app` closes now, detaching from the daemon so its sessions,
-/// live terminals and running agents keep running and reopen automatically.
+/// Detach window `app`, or end its sessions not mirrored in another window
+/// when the user explicitly chose Close Window & End Sessions.
 ///
 /// Closed notes within their Undo go, unsaved text and queued settings
 /// saves are written, as for ⌘Q. The last open window quits the app with it,
 /// so it also installs a downloaded build.
-pub fn close(app: &mut Tern) {
+pub fn close(app: &mut Tern, end_sessions: bool) {
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	take_back(app);
 	let last = alone(app);
 	super::window::quit(app, last);
-	#[cfg(desktop)]
-	leave_daemon(app);
+	if end_sessions {
+		app.session.close_window();
+	} else {
+		#[cfg(desktop)]
+		leave_daemon(app);
+	}
 	// The quick terminal goes with the last other window, keeping its
 	// sessions: its window would keep the app running.
-	if last && !app.is_quick() {
-		let wake = REGISTRY.with_borrow_mut(|r| {
-			let slot = r.quick_slot()?;
-			r.quick.closing = true;
-			r.wake_of(slot)
-		});
-		if let Some(wake) = wake {
-			wake.wake();
-		}
-	}
-}
-
-/// Explicitly closes window `app` for good, ending sessions and programs in
-/// the daemon that are not mirrored in another open window
-/// (`Command::CloseWindowEndSessions`).
-pub fn close_and_end(app: &mut Tern) {
-	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-	take_back(app);
-	let last = alone(app);
-	super::window::quit(app, last);
-	app.session.close_window();
 	if last && !app.is_quick() {
 		let wake = REGISTRY.with_borrow_mut(|r| {
 			let slot = r.quick_slot()?;
