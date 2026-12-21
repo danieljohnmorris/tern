@@ -403,7 +403,7 @@ mod tests {
 	/// `Target::WindowEnd` refuse when locked and remove the session when
 	/// unlocked.
 	#[test]
-	#[cfg(desktop)]
+	#[cfg(all(unix, desktop))]
 	fn daemon_secondary_window_detaches_on_close_and_ends_on_window_end() {
 		use std::{
 			thread,
