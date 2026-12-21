@@ -57,6 +57,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- Closing a window keeps its terminals running; **Close Window & End Sessions** ends only sessions not open in another window
 - Tern uses less memory, especially in idle windows, long lists and text-heavy views, and lays out text and lists faster
 - Language servers stay running for 60 seconds after the last file or plugin query closes, so you can reopen or query without a restart (Settings › Files & Editor › Language Servers (LSP) › Idle timeout)
 - Copy stays in reach as you scroll through long code blocks, and right-clicking Markdown highlights the block Copy will put on the clipboard

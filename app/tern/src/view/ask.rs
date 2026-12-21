@@ -418,7 +418,7 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		(guard::Target::Pane(_), 1) => String::from("block"),
 		(guard::Target::Tab(_), 1) => String::from("tab"),
 		(guard::Target::Space(_), 1) => String::from("session"),
-		(guard::Target::Window, _) => String::from("window"),
+		(guard::Target::Window | guard::Target::WindowEnd, _) => String::from("window"),
 		(guard::Target::Pane(_), n) => format!("{n} blocks"),
 		(guard::Target::Tab(_), n) => format!("{n} tabs"),
 		(guard::Target::Space(_), n) => format!("{n} sessions"),
@@ -428,20 +428,17 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		[one] => Some(tr!("stage.ask.is_running", one = AsRef::<str>::as_ref(&one))),
 		many => Some(tr!("stage.ask.programs_running", many_len = many.len())),
 	};
-	// Closing the last window quits the app, which keeps its programs; any
-	// other window ends them ([`super::windows::close`]).
-	let keeps = target == guard::Target::Window && !super::windows::close_ends_sessions(app);
-	let detail = if keeps {
-		tr!("stage.ask.keeps_programs")
-	} else if running.is_empty() {
-		tr!("stage.ask.shells_end")
-	} else {
-		tr!("stage.ask.programs_end")
+	let detail = match target {
+		guard::Target::Window if app.session.attached() => tr!("stage.ask.keeps_programs"),
+		guard::Target::WindowEnd if running.is_empty() => tr!("stage.ask.window_end_shells"),
+		guard::Target::WindowEnd => tr!("stage.ask.window_end_programs"),
+		_ if running.is_empty() => tr!("stage.ask.shells_end"),
+		_ => tr!("stage.ask.programs_end"),
 	};
 	if let Some(open) = app.asks.closing.take() {
 		open.close(&mut app.ui);
 	}
-	let ends = !keeps && !running.is_empty();
+	let ends = target == guard::Target::WindowEnd || !running.is_empty();
 	let panel = app.regions.panel;
 	let handle = Dialog::new(tr!("stage.ask.close", what = AsRef::<str>::as_ref(&what)))
 		.alert()
