@@ -942,7 +942,7 @@ fn commit(app: &mut Tern, p: Press) {
 			app.session.move_tab_to_with_group(p.id, nth, target_group);
 		},
 		(What::Session, _, Some(nth)) => app.session.move_space_to(p.id, nth),
-		(_, _, None) => {},
+		(What::Group, ..) | (_, _, None) => {},
 	}
 	app.render();
 	app.tab_drag.landing.clear();
