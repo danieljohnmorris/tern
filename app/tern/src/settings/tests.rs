@@ -62,6 +62,17 @@ fn hibernate_defaults_partial_override_and_clamp() {
 }
 
 #[test]
+fn omitted_tabs_resizable_loads_on_and_an_explicit_off_is_kept() {
+	let on: Settings = serde_json::from_str("{}").expect("empty settings");
+	assert!(on.tabs_resizable, "side tabs resize unless locked");
+	assert!(on.changes().expect("json").get("tabs_resizable").is_none());
+
+	let off: Settings = serde_json::from_str(r#"{"tabs_resizable":false}"#).expect("explicit lock");
+	assert!(!off.tabs_resizable);
+	assert_eq!(off.changes().expect("json"), serde_json::json!({"tabs_resizable": false}));
+}
+
+#[test]
 fn saves_only_values_off_their_defaults() {
 	assert_eq!(Settings::default().changes().expect("json"), serde_json::json!({}));
 	let mut settings = Settings { font_size: 15, ..Settings::default() };
