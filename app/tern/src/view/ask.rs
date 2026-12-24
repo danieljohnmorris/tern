@@ -458,19 +458,21 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		[one] => Some(tr!("stage.ask.is_running", one = AsRef::<str>::as_ref(&one))),
 		many => Some(tr!("stage.ask.programs_running", many_len = many.len())),
 	};
+	let fate = fate_of(app, target);
+	let kept = target == guard::Target::WindowEnd && fate.ends.is_empty() && !fate.stays.is_empty();
 	let detail = match target {
 		guard::Target::Window if app.session.attached() => tr!("stage.ask.keeps_programs"),
+		guard::Target::WindowEnd if kept => tr!("stage.ask.keeps_programs"),
 		guard::Target::WindowEnd if running.is_empty() => tr!("stage.ask.window_end_shells"),
 		guard::Target::WindowEnd => tr!("stage.ask.window_end_programs"),
 		_ if running.is_empty() => tr!("stage.ask.shells_end"),
 		_ => tr!("stage.ask.programs_end"),
 	};
-	let fate = fate_of(app, target);
 	let mut details = vec![detail.into_owned()];
 	if !fate.stays.is_empty() {
 		details.push(if fate.ends.is_empty() && !fate.keeping.is_empty() {
 			let who = viewers(&fate.keeping);
-			tr!("stage.ask.viewed_keeps", who = &who).into_owned()
+			tr!("stage.ask.viewed_keeps", who = &who)
 		} else {
 			let names: Vec<&str> = fate
 				.stays
@@ -479,18 +481,22 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 				.map(|host| host.name.as_str())
 				.collect();
 			let host = names.join(", ");
-			tr!("stage.ask.host_keeps", host = &host).into_owned()
+			tr!("stage.ask.host_keeps", host = &host)
 		});
 	}
 	if !fate.losing.is_empty() {
 		let who = viewers(&fate.losing);
-		details.push(tr!("stage.ask.viewed_ends", who = &who).into_owned());
+		details.push(tr!("stage.ask.viewed_ends", who = &who));
 	}
 	let detail = details.join(" ");
 	if let Some(open) = app.asks.closing.take() {
 		open.close(&mut app.ui);
 	}
-	let ends = target == guard::Target::WindowEnd || !running.is_empty();
+	let ends = match target {
+		guard::Target::WindowEnd => !kept,
+		guard::Target::Window if app.session.attached() => false,
+		_ => !running.is_empty(),
+	};
 	let panel = app.regions.panel;
 	let handle = Dialog::new(tr!("stage.ask.close", what = AsRef::<str>::as_ref(&what)))
 		.alert()
@@ -1147,9 +1153,9 @@ mod tests {
 		assert!(app.session.pane(pane).is_none(), "Close ends it");
 	}
 
-	/// Closing one of several windows says that its programs run on while
-	/// somebody views them elsewhere, and who; once that viewer left, the
-	/// answer to it closes nothing and the question says they end.
+	/// Close Window & End Sessions says that programs run on while somebody
+	/// views them elsewhere, and who; once that viewer left, the answer
+	/// closes nothing and the question says they end.
 	#[cfg(desktop)]
 	#[test]
 	fn a_window_viewed_elsewhere_asks_again_once_its_programs_would_end() {
@@ -1214,15 +1220,22 @@ mod tests {
 			keeping: vec![String::from("can@laptop")],
 			losing:  Vec::new(),
 		}));
-		assert_eq!(guard::close(&mut app, guard::Target::Window), guard::Closing::Asking);
+		assert_eq!(guard::close(&mut app, guard::Target::WindowEnd), guard::Closing::Asking);
 		let text = asked(&app).expect("a question");
-		assert!(text.contains(&keeps[..]) && !text.contains(&ends[..]), "{text}");
+		let ending = tr!("stage.ask.window_end_programs");
+		assert!(
+			text.contains(&keeps[..]) && !text.contains(&ends[..]) && !text.contains(&ending[..]),
+			"{text}"
+		);
 
 		client.hear(Reply::Viewers(Viewers::default()));
 		confirm(&mut app);
 		assert!(!app.close_window, "nobody was told the programs end");
 		let text = asked(&app).expect("another question");
-		assert!(text.contains(&ends[..]) && !text.contains(&keeps[..]), "{text}");
+		assert!(
+			(text.contains(&ends[..]) || text.contains(&ending[..])) && !text.contains(&keeps[..]),
+			"{text}"
+		);
 		confirm(&mut app);
 		assert!(app.close_window);
 	}

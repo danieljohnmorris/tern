@@ -2697,6 +2697,14 @@ mod tests {
 			let expected = restartable(line).then_some(line);
 			assert_eq!(typed_rerun(&own(&["-l"]), Some(line)).as_deref(), expected);
 		}
+		assert_eq!(
+			typed_rerun(&own(&["-l"]), Some("codex -C '/tmp/my  repo'")).as_deref(),
+			Some("codex -C '/tmp/my  repo'")
+		);
+		assert_eq!(
+			typed_rerun(&own(&["-l"]), Some("opencode run \"Explain this repository\"")).as_deref(),
+			Some("opencode run \"Explain this repository\"")
+		);
 		for line in [
 			"",
 			"make deploy",
