@@ -13,6 +13,12 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Added
+
+#### Tabs
+
+- Two-finger swipe left hides the side tabs and swipe right shows them, same as ⌘B, when nothing under the pointer scrolled
+
 ### Fixed
 
 - Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)

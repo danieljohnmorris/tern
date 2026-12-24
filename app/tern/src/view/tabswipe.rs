@@ -20,7 +20,8 @@
 //! Tiles the stage's carousel takes the switch over: on release the tab slides
 //! on out from where the fingers left it as the next comes in beside it
 //! ([`super::stage::carry`]), with no slide-out or arrival of its own. Two
-//! fingers stay a git block's back / forward.
+//! fingers stay a git block's back / forward, or hide and show the
+//! sidebar (`super::sidebar`) when the git block does not claim them.
 
 use std::convert::Infallible;
 
