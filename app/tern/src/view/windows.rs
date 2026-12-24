@@ -22,8 +22,8 @@
 //! every window's sessions in the daemon for the next launch, each window
 //! leaving it as it quits rather than as the process exits
 //! (`leave_daemon`), as does closing any window. Only Close Window & End
-//! Sessions ends programs, and only when no other window shows them. One window
-//! carries the Stencil account and the updater: the first, and once it
+//! Sessions ends programs, and only when no other window shows them. Windows
+//! share the Stencil account. One carries the updater: the first, and once it
 //! closed the first of those still open ([`inherit`]). Each window's
 //! title is its session's name, so Mission Control and the Window menu tell
 //! them apart.
@@ -122,7 +122,7 @@ struct Registry {
 	/// New windows opened to take panes moved to them ([`move_to`]): the
 	/// tab each opened with gives way to those panes.
 	opened_for: BTreeSet<u64>,
-	/// The window that carries the Stencil account, the updater and the
+	/// The window that carries the updater and the
 	/// tool managers, once one does ([`Registry::inherits`]).
 	carrier:    Option<u64>,
 	/// What the carrier left under way as it closed, for the window that
@@ -321,7 +321,7 @@ impl Drop for Slot {
 					r.quick.closing = false;
 				}
 				let mut takeover: Vec<stencil_thread::Wake> = Vec::new();
-				// The window after it takes the account and the updater over:
+				// The window after it takes the updater over:
 				// the first still open, even when the one woken before it
 				// closed before it did.
 				if r.orphaned() {
@@ -425,7 +425,7 @@ impl Registry {
 			.find(|&slot| Some(slot) != quick)
 	}
 
-	/// Whether window `slot` starts carrying the Stencil account and the
+	/// Whether window `slot` starts carrying the
 	/// updater now; `carries`: it does already (a launch's first window),
 	/// which makes it the carrier. Another takes over once the carrier
 	/// closed, the first open one other than the quick terminal; a process
@@ -443,7 +443,7 @@ impl Registry {
 		heir
 	}
 
-	/// Whether the window that carried the Stencil account and the updater
+	/// Whether the window that carried the updater
 	/// closed and no window took them over yet.
 	fn orphaned(&self) -> bool {
 		self
@@ -506,7 +506,7 @@ fn slot_of(app: &Tern) -> Option<u64> {
 	app.windows.slot.as_ref().map(|slot| slot.0)
 }
 
-/// Has window `app` carry the Stencil account, the updater and the tool
+/// Has window `app` carry the updater and the tool
 /// managers once the window that did closed while this one stayed open:
 /// else the process would check for no update until Tern starts again.
 /// They start afresh, and go on with what that window left under way
@@ -531,7 +531,7 @@ fn inherit_with(app: &mut Tern, carry: impl FnOnce(&mut Tern, Pending)) {
 	let Some(slot) = slot_of(app) else {
 		return;
 	};
-	let carries = super::account::applies(app);
+	let carries = super::account::carries_services(app);
 	let pending = REGISTRY.with_borrow_mut(|r| {
 		r.inherits(slot, carries)
 			.then(|| std::mem::take(&mut r.pending))
@@ -558,15 +558,17 @@ fn leave_pending(app: &Tern) {
 	});
 }
 
-/// Starts what one window of the process carries, in window `app`, which
-/// signs in ([`super::account::launch`]): the account worker, the updater,
-/// the report senders and the tool managers. The first window of a launch
+/// Starts what one window carries: the updater, the report senders
+/// and the tool managers. The first window of a launch
 /// does once it can be woken, and the window that takes over from it
 /// ([`inherit`]).
 #[cfg(desktop)]
 pub(super) fn carry(app: &mut Tern) {
 	use super::services::Capability;
 
+	if !super::account::carries_services(app) {
+		return;
+	}
 	let bus = app.wakes.bus.clone();
 	super::account::attach(app, bus.waker(Capability::Account));
 	super::update::start(app, bus.waker(Capability::Update));
@@ -1477,6 +1479,7 @@ fn show(
 	}
 	session.join_daemon(client, welcome);
 	let mut app = Tern::new(session);
+	super::account::share(owner, &mut app);
 	stencil_kit::set_glass(&mut app.ui);
 	match action {
 		Open::Quick => {
@@ -1641,7 +1644,7 @@ mod tests {
 
 	#[cfg(desktop)]
 	#[test]
-	fn the_account_and_the_updater_pass_to_the_first_window_left_open() {
+	fn the_updater_passes_to_the_first_window_left_open() {
 		let mut r = Registry::default();
 		let wake = || stencil_thread::Wake::new(|| {});
 		for slot in 1..=3 {
