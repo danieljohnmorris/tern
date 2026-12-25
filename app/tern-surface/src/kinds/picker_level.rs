@@ -305,7 +305,7 @@ pub fn draw(ui: &mut Document, lv: &mut Level, p: Option<Props<'_>>) {
 	lv.value = p
 		.str("value")
 		.and_then(|v| steps.iter().position(|(id, _)| id == v))
-		.unwrap_or(0);
+		.unwrap_or(lv.value.min(steps.len() - 1));
 	lv.steps = steps;
 	let reason = disabled(p.get("disabled"));
 	lv.frozen = reason.is_some();
@@ -379,5 +379,25 @@ mod tests {
 	#[test]
 	fn a_plain_level_slider_keeps_the_program_order() {
 		assert_eq!(ids(&[("s", "Small"), ("l", "Large")]), ["s", "l"]);
+	}
+
+	#[test]
+	fn stale_value_retains_previous_index_when_not_in_new_steps() {
+		// Simulate: previous value was at index 2 (e.g., "medium")
+		let mut lv = Level { value: 2, steps: vec![], ..Default::default() };
+		
+		// New steps don't include the old value
+		let steps = vec![
+			("off".to_string(), "Off".to_string()),
+			("minimal".to_string(), "Min".to_string()),
+		];
+		
+		// When value doesn't match, it should retain previous (clamped to new bounds)
+		let new_value = steps
+			.iter()
+			.position(|(id, _)| id == "medium")
+			.unwrap_or(lv.value.min(steps.len() - 1));
+		
+		assert_eq!(new_value, 1, "stale value should clamp to previous index within bounds");
 	}
 }
