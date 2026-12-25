@@ -554,15 +554,15 @@
 	/* the open tab of a color: floating fills (float, tiles, studio, dock) take
    the color wash as their sole marker; Rail and the vertical list keep their
    neutral selected fill and show .tn-tc as the color cue */
-	html.lay-float .tt.on[data-tc],
-	html.lay-tiles .tt.on[data-tc],
-	html.lay-studio .tt.on[data-tc] {
+	html.lay-float .tt.on[data-tc]:not(.lifted),
+	html.lay-tiles .tt.on[data-tc]:not(.lifted),
+	html.lay-studio .tt.on[data-tc]:not(.lifted) {
 		background: rgb(from var(--tc) r g b/18%);
 		.tn-tc {
 			display: none;
 		}
 	}
-	html.lay-dock .tt.on[data-tc] .tn-tc {
+	html.lay-dock .tt.on[data-tc]:not(.lifted) .tn-tc {
 		display: none;
 	}
 	#tabbar .tb-fill[data-tc] {
