@@ -171,6 +171,7 @@ fn swipe_free(app: &Tern) -> bool {
 		&& !super::picker::is_open(app)
 		&& !super::peek::is_open(app)
 		&& !super::peek::zooming(app)
+		&& !super::git::dialog::is_open(app)
 }
 
 /// Mirrors what a sidebar swipe may claim right now onto `<body>`.
@@ -200,6 +201,7 @@ fn swipe(doc: &mut Document, ev: &mut Event) {
 	let mut gate = doc.state::<SwipeGate>(body).copied().unwrap_or_default();
 	match ev.phase {
 		ScrollPhase::Began => {
+			gate.claimed = false;
 			if !gate.allows(direction) {
 				return;
 			}
@@ -1011,5 +1013,53 @@ mod tests {
 		assert_eq!(hidden(&app), Some(true));
 		crate::view::commands::Command::Sidebar.run(&mut app);
 		assert_eq!(hidden(&app), Some(false));
+	}
+
+	#[test]
+	fn two_finger_swipe_does_not_toggle_sidebar_when_git_dialog_is_open() {
+		use stencil_ui::ScrollPhase::{Began, Changed, Ended};
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		// Open the git dialog to simulate the condition
+		app.git.dialog.form = Some(crate::view::git::dialog::Form::Commit { message: String::new() });
+		assert!(crate::view::git::dialog::is_open(&app));
+		
+		// Attempt a two-finger swipe left
+		play(&mut app, &[
+			pad(0.0, 0.0, Began),
+			pad(90.0, 0.0, Changed),
+			pad(90.0, 0.0, Changed),
+			pad(0.0, 0.0, Ended),
+		]);
+		
+		// Sidebar should remain unchanged
+		assert_eq!(hidden(&app), Some(false), "swipe should not toggle when git dialog is open");
+	}
+
+	#[test]
+	fn stranded_claimed_state_does_not_cause_wrong_direction_commit() {
+		use stencil_ui::ScrollPhase::{Began, Changed, Canceled, Ended};
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		
+		// Start a left swipe (would hide)
+		play(&mut app, &[
+			pad(0.0, 0.0, Began),
+			pad(45.0, 0.0, Changed),
+		]);
+		
+		// Cancel it (simulates git block claiming mid-swipe)
+		play(&mut app, &[
+			pad(45.0, 0.0, Canceled),
+		]);
+		
+		// Now start a right swipe (would show)
+		play(&mut app, &[
+			pad(0.0, 0.0, Began),
+			pad(-90.0, 0.0, Changed),
+			pad(-90.0, 0.0, Changed),
+			pad(0.0, 0.0, Ended),
+		]);
+		
+		// Should not have committed the previous left swipe's action
+		assert_eq!(hidden(&app), Some(false), "sidebar should not toggle from stranded state");
 	}
 }
