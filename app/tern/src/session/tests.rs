@@ -538,6 +538,27 @@ fn only_new_tab_and_the_group_plus_join_and_expand_a_group() {
 }
 
 #[test]
+fn plus_button_stays_outside_group_when_active_tab_is_grouped() {
+	let mut s = session();
+	let first = s.tabs[0].id;
+	let second = s.tabs[1].id;
+	let group = s.create_group(&[first, second], "work".into(), None).unwrap();
+	
+	// Select a tab that's in the group
+	s.select_tab(0);
+	assert_eq!(s.tab().unwrap().group, Some(group));
+	
+	// Simulate clicking the + button (Landing::Tab path)
+	// This should create a new tab OUTSIDE the group
+	s.nav.landing = Landing::Tab;
+	s.new_tab();
+	
+	// New tab should NOT be in the group
+	assert_eq!(s.tab().unwrap().group, None, "+ button should stay outside group");
+	assert_ne!(s.nav.active, 1, "new tab should be inserted after active");
+}
+
+#[test]
 fn splitting_a_grouped_fullscreen_block_opens_outside_the_group() {
 	let mut s = session();
 	let plane = s.new_workplane();
