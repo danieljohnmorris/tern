@@ -536,9 +536,10 @@
 	}
 	/* inactive colored tabs: soft surface wash across every desktop layout and
    vertical list; exclude .lifted so dragged tabs keep their opaque --bg-6
-   card, and hide the duplicate .tn-tc dot where the wash carries the color */
-	#tabbar .tt[data-tc]:not(.on, .lifted),
-	.tn-vt .nav-row[data-tc]:not(.on, .lifted) {
+   card, exclude .picked and .drop so selection and drop-target tints survive,
+   and hide the duplicate .tn-tc dot where the wash carries the color */
+	#tabbar .tt[data-tc]:not(.on, .lifted, .picked, .drop),
+	.tn-vt .nav-row[data-tc]:not(.on, .lifted, .picked, .drop) {
 		background: rgb(from var(--tc) r g b / var(--tc-wash-a, 9%));
 		&:hover {
 			background: rgb(from var(--tc) r g b / var(--tc-wash-hover-a, 15%));
