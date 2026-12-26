@@ -22,8 +22,18 @@
 //! **Hide and show** ([`toggle`]: ⌘B, the palette's and the View menu's
 //! Hide/Show Sidebar): hiding turns auto-hide on and showing turns it off,
 //! so a hidden column still slides out from its strip, as Arc's does.
+//!
+//! A two-finger trackpad swipe does the same when nothing under the
+//! pointer scrolled: fingers left hide the column, fingers right show it
+//! ([`swipe`]). The document offers that gesture only after a horizontal
+//! scroll no container took ([`SwipeKind::Scroll`]); a git block that can
+//! travel claims it first. Three-finger swipes still cycle tabs
+//! (`super::tabswipe`).
 
-use stencil_ui::{Document, EventKind, NodeId, PointerButton, TimerId, css::Length, ui};
+use stencil_ui::{
+	Document, Event, EventKind, NodeId, PointerButton, ScrollPhase, SwipeDirection, SwipeKind,
+	TimerId, css::Length, ui,
+};
 
 #[derive(Clone, Copy)]
 struct RevealAction(bool);
@@ -121,6 +131,139 @@ pub fn mount(app: &mut Tern) {
 		});
 		true
 	});
+	app.ui.on_event(body, EventKind::Swipe, swipe);
+	sync_swipe_gate(app);
+}
+
+/// Snapshot of whether a two-finger swipe may hide or show the column,
+/// mirrored on `<body>` so the swipe listener can claim `Began`
+/// synchronously.
+#[derive(Clone, Copy, Default)]
+struct SwipeGate {
+	/// Vertical tabs, and no palette, picker or tab peek is up.
+	free:    bool,
+	/// The column is showing (`tabs_autohide` off).
+	shown:   bool,
+	/// A swipe is under way.
+	claimed: bool,
+	/// Hide on commit (`true`) or show (`false`).
+	hide:    bool,
+}
+
+impl SwipeGate {
+	/// Whether a swipe `direction` would change the column now.
+	const fn allows(self, direction: SwipeDirection) -> bool {
+		self.free
+			&& match direction {
+				SwipeDirection::Left => self.shown,
+				SwipeDirection::Right => !self.shown,
+				SwipeDirection::Up | SwipeDirection::Down => false,
+			}
+	}
+}
+
+/// Whether overlays that own two-finger travel leave the sidebar swipe
+/// free (same windows as a tab swipe).
+fn swipe_free(app: &Tern) -> bool {
+	hidden(app).is_some()
+		&& !super::palette::is_open(app)
+		&& !super::search::is_open(app)
+		&& !super::picker::is_open(app)
+		&& !super::peek::is_open(app)
+		&& !super::peek::zooming(app)
+		&& !super::git::dialog::is_open(app)
+}
+
+/// Mirrors what a sidebar swipe may claim right now onto `<body>`.
+pub(super) fn sync_swipe_gate(app: &mut Tern) {
+	let body = app.ui.body();
+	let prev = app.ui.state::<SwipeGate>(body).copied().unwrap_or_default();
+	app.ui.set_state(body, SwipeGate {
+		free:    swipe_free(app),
+		shown:   hidden(app) == Some(false),
+		claimed: prev.claimed,
+		hide:    prev.hide,
+	});
+}
+
+/// The window's two-finger swipe listener: left hides the column, right
+/// shows it. A git block that already claimed the swipe (`prevent`) keeps
+/// it. The document's [`stencil_ui::SwipeTuning`] decides, commits and
+/// cancels; a short or flicked-back swipe leaves the column as it was.
+fn swipe(doc: &mut Document, ev: &mut Event) {
+	if ev.swipe_kind != SwipeKind::Scroll {
+		return;
+	}
+	let Some(direction) = ev.swipe else {
+		return;
+	};
+	let body = doc.body();
+	let mut gate = doc.state::<SwipeGate>(body).copied().unwrap_or_default();
+	if ev.phase == ScrollPhase::Began {
+		// Clear any stranded claim before the checks, and persist it: a
+		// later swipe must not commit a stale hide/show.
+		gate.claimed = false;
+		doc.set_state(body, gate);
+		if ev.is_prevented() || !gate.allows(direction) {
+			return;
+		}
+		gate.claimed = true;
+		gate.hide = direction == SwipeDirection::Left;
+		doc.set_state(body, gate);
+		ev.prevent();
+		let hide = gate.hide;
+		super::defer(doc, move |app| {
+			if swipe_allows(app, hide) {
+				return;
+			}
+			if let Some(g) = app.ui.state_mut::<SwipeGate>(app.ui.body()) {
+				g.claimed = false;
+			}
+		});
+		return;
+	}
+	if ev.is_prevented() {
+		return;
+	}
+	match ev.phase {
+		ScrollPhase::Changed => {
+			if gate.claimed {
+				ev.prevent();
+			}
+		},
+		ScrollPhase::Ended => {
+			if !gate.claimed {
+				return;
+			}
+			gate.claimed = false;
+			doc.set_state(body, gate);
+			ev.prevent();
+			let hide = gate.hide;
+			super::defer(doc, move |app| commit_swipe(app, hide));
+		},
+		ScrollPhase::Canceled => {
+			if !gate.claimed {
+				return;
+			}
+			gate.claimed = false;
+			doc.set_state(body, gate);
+			ev.prevent();
+		},
+		ScrollPhase::Began | ScrollPhase::None => {},
+	}
+}
+
+/// Whether hiding (`hide`) or showing the column is still the swipe's job.
+fn swipe_allows(app: &Tern, hide: bool) -> bool {
+	swipe_free(app) && hidden(app) == Some(!hide)
+}
+
+/// Applies a committed swipe: hide or show, unless the column already
+/// moved that way.
+fn commit_swipe(app: &mut Tern, hide: bool) {
+	if swipe_allows(app, hide) {
+		toggle(app);
+	}
 }
 
 pub(in crate::view) fn install(app: &mut Tern) {
@@ -442,6 +585,7 @@ pub fn sync(app: &mut Tern) {
 }
 
 fn visibility(app: &mut Tern, side: NodeId) {
+	sync_swipe_gate(app);
 	let menu = hidden(app);
 	let auto = menu == Some(true);
 	let html = app.ui.root();
@@ -756,5 +900,179 @@ mod tests {
 		app.ui.update(900.0);
 		app.drain_deferred();
 		assert_eq!(app.session.settings.tabs_width, Some(356));
+	}
+
+	fn pad(dx: f32, dy: f32, phase: stencil_ui::ScrollPhase) -> InputEvent {
+		InputEvent::Wheel {
+			x: 640.0,
+			y: 400.0,
+			dx,
+			dy,
+			precise: true,
+			phase,
+			momentum: stencil_ui::ScrollPhase::None,
+			mods: Modifiers::default(),
+		}
+	}
+
+	fn play(app: &mut Tern, events: &[InputEvent]) {
+		for ev in events {
+			app.ui.handle_input(ev.clone());
+			app.drain_deferred();
+		}
+	}
+
+	/// A two-finger swipe far enough to commit: fingers left (`dx > 0`) or
+	/// right (`dx < 0`).
+	fn swipe_x(app: &mut Tern, dx: f32) {
+		use stencil_ui::ScrollPhase::{Began, Changed, Ended};
+		play(app, &[
+			pad(0.0, 0.0, Began),
+			pad(dx.signum() * 12.0, 0.0, Changed),
+			pad(dx, 0.0, Changed),
+			pad(dx, 0.0, Changed),
+			pad(0.0, 0.0, Ended),
+		]);
+	}
+
+	#[test]
+	fn two_finger_swipe_left_hides_and_right_shows_the_sidebar() {
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		assert_eq!(hidden(&app), Some(false));
+
+		swipe_x(&mut app, 90.0);
+		assert_eq!(hidden(&app), Some(true), "swipe left hides the column");
+
+		swipe_x(&mut app, -90.0);
+		assert_eq!(hidden(&app), Some(false), "swipe right shows the column");
+	}
+
+	#[test]
+	fn a_short_two_finger_swipe_leaves_the_sidebar() {
+		use stencil_ui::ScrollPhase::{Began, Changed, Ended};
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		// Small steps: a last step of 12px or more would flick-commit even
+		// short of half the swipe distance (`SwipeTuning::flick`).
+		play(&mut app, &[
+			pad(0.0, 0.0, Began),
+			pad(12.0, 0.0, Changed),
+			pad(8.0, 0.0, Changed),
+			pad(8.0, 0.0, Changed),
+			pad(4.0, 0.0, Changed),
+			pad(0.0, 0.0, Ended),
+		]);
+		assert_eq!(hidden(&app), Some(false), "short of the commit distance");
+	}
+
+	#[test]
+	fn a_vertical_two_finger_scroll_does_not_hide_the_sidebar() {
+		use stencil_ui::ScrollPhase::{Began, Changed, Ended};
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		play(&mut app, &[
+			pad(0.0, 0.0, Began),
+			pad(0.0, 12.0, Changed),
+			pad(0.0, 90.0, Changed),
+			pad(0.0, 90.0, Changed),
+			pad(0.0, 0.0, Ended),
+		]);
+		assert_eq!(hidden(&app), Some(false));
+	}
+
+	#[test]
+	fn swipe_left_when_hidden_and_right_when_shown_do_nothing() {
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		swipe_x(&mut app, -90.0);
+		assert_eq!(hidden(&app), Some(false), "already showing");
+
+		toggle(&mut app);
+		assert_eq!(hidden(&app), Some(true));
+		swipe_x(&mut app, 90.0);
+		assert_eq!(hidden(&app), Some(true), "already hidden");
+	}
+
+	#[test]
+	fn two_finger_swipe_does_nothing_with_tabs_along_the_top() {
+		let mut app = app(Layout::Studio, TabOrientation::Horizontal);
+		assert_eq!(hidden(&app), None);
+		swipe_x(&mut app, 90.0);
+		assert!(!app.session.settings.tabs_autohide);
+		assert_eq!(hidden(&app), None);
+	}
+
+	#[test]
+	fn three_finger_swipe_does_not_hide_the_sidebar() {
+		use stencil_ui::ScrollPhase::{Began, Changed, Ended};
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		let fingers = |dx, phase| InputEvent::FingerSwipe { x: 640.0, y: 400.0, dx, dy: 0.0, phase };
+		play(&mut app, &[
+			fingers(0.0, Began),
+			fingers(-80.0, Changed),
+			fingers(-80.0, Changed),
+			fingers(0.0, Ended),
+		]);
+		assert_eq!(hidden(&app), Some(false), "three fingers cycle tabs");
+	}
+
+	#[test]
+	fn sidebar_toggle_command_still_hides_and_shows() {
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		crate::view::commands::Command::Sidebar.run(&mut app);
+		assert_eq!(hidden(&app), Some(true));
+		crate::view::commands::Command::Sidebar.run(&mut app);
+		assert_eq!(hidden(&app), Some(false));
+	}
+
+	#[test]
+	fn two_finger_swipe_does_not_toggle_sidebar_when_git_dialog_is_open() {
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		let origin = crate::view::git::Origin::repo(stencil_git::repos::Place::local("/tmp".into()));
+		crate::view::git::dialog::open(&mut app, &origin, crate::view::git::dialog::Form::AddRemote);
+		assert!(crate::view::git::dialog::is_open(&app));
+		swipe_x(&mut app, 90.0);
+		assert_eq!(hidden(&app), Some(false), "swipe should not toggle when git dialog is open");
+	}
+
+	#[test]
+	fn stranded_claimed_state_does_not_cause_wrong_direction_commit() {
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		let body = app.ui.body();
+		app.ui.set_state(body, SwipeGate {
+			free:    true,
+			shown:   true,
+			claimed: true,
+			hide:    true,
+		});
+		swipe_x(&mut app, -90.0);
+		assert_eq!(hidden(&app), Some(false), "sidebar should not toggle from stranded state");
+		assert!(
+			!app.ui.state::<SwipeGate>(body).expect("gate").claimed,
+			"a new gesture clears the stranded claim"
+		);
+	}
+
+	/// A swipe whose `Began` another handler prevented still clears a
+	/// stranded claim, so a later end cannot commit the stale action.
+	#[test]
+	fn a_prevented_began_clears_a_stranded_claim() {
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		let body = app.ui.body();
+		app.ui
+			.on_capture(body, stencil_ui::EventKind::Swipe, |_doc, ev| {
+				if ev.phase == stencil_ui::ScrollPhase::Began {
+					ev.prevent();
+				}
+			});
+		app.ui.set_state(body, SwipeGate {
+			free:    true,
+			shown:   true,
+			claimed: true,
+			hide:    true,
+		});
+		swipe_x(&mut app, 90.0);
+		assert!(
+			!app.ui.state::<SwipeGate>(body).expect("gate").claimed,
+			"a prevented Began clears the stranded claim"
+		);
+		assert_eq!(hidden(&app), Some(false), "no stale hide committed");
 	}
 }
