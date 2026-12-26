@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Off and Auto thinking look different on the ring, and Off stays at the empty start of the thinking slider
+
 ## 1.0.4
 
 ### Added
@@ -33,12 +37,6 @@ versions (`src/changelog.rs`).
 - **Easier-to-read chat tables**: cells are padded, and wide tables scroll sideways instead of squeezing long text
 
 ### Fixed
-
-
-- Off and Auto thinking look different on the ring, and Off stays at the empty start of the thinking slider
-- Idle omp and agent chats could end at a bare shell prompt instead of going to sleep (Settings › Agents › Hibernate idle panes)
-- `tern hibernate` could kill an omp chat that was still saving, such as a renewed login
-- Going back to a sleeping omp chat you had only typed in failed with "Session file was moved or deleted"
 
 - Long output could flash, go blank or fade back in while you resized its pane
 - On a busy computer, Tern could give up on its session daemon before it had started
