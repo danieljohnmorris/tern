@@ -383,9 +383,34 @@ mod tests {
 	#[test]
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	fn close_window_end_sessions_command_closes_the_window() {
+		use crate::daemon::{
+			client::{self, Welcome},
+			identity::Identity,
+			wire::{self, Request},
+		};
+
+		let (client, sent) = client::recording(wire::VERSION, None);
 		let mut app = app();
+		app.session.attach(client, Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  wire::VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		});
+		app.session.set_wake(stencil_thread::Wake::Noop);
 		Command::CloseWindowEndSessions.run(&mut app);
 		assert!(app.close_window, "Close Window & End Sessions closes the window");
+		assert!(
+			sent
+				.lock()
+				.iter()
+				.any(|r| matches!(r, Request::CloseWindow)),
+			"Close Window & End Sessions sends CloseWindow, not a plain detach"
+		);
 	}
 
 	/// A closed note's Undo never runs out in a window that closed: ⌘W with
@@ -568,6 +593,7 @@ mod tests {
 
 		let attach_window = |key: &str| {
 			let (client, welcome) = connect(ClientKind::Window, key);
+			let conn = client.conn_id();
 			let settings = Settings {
 				shell: String::from("/bin/sh"),
 				confirm_close: ConfirmClose::Never,
@@ -577,12 +603,12 @@ mod tests {
 			session.set_window_key(String::from(key));
 			session.attach(client, welcome);
 			session.set_wake(stencil_thread::Wake::Noop);
-			Tern::new(session)
+			(Tern::new(session), conn)
 		};
 
 		let (script, _) = connect(ClientKind::Cli, "2");
-		let mut first = attach_window("2");
-		let mut second = attach_window("2");
+		let (mut first, conn1) = attach_window("2");
+		let (mut second, conn2) = attach_window("2");
 		let pane_id = first.session.new_agent_block(String::from("sleep 60"));
 		assert!(
 			first
@@ -592,25 +618,36 @@ mod tests {
 				.runs_program()
 		);
 
+		let wait_detached = |conn: u64| {
+			let deadline = Instant::now() + Duration::from_secs(5);
+			while script
+				.inspect()
+				.expect("inspect")
+				.clients
+				.iter()
+				.any(|c| c.conn == conn)
+			{
+				assert!(Instant::now() < deadline, "window {conn} stayed attached");
+				thread::sleep(Duration::from_millis(10));
+			}
+		};
+
 		// Both windows hold key "2": ending sessions from one keeps the
 		// other's programs running.
 		assert_eq!(close(&mut first, Target::WindowEnd), Closing::Closed);
-		let deadline = Instant::now() + Duration::from_secs(5);
-		loop {
-			let inspect = script.inspect().expect("inspect after first WindowEnd");
-			if inspect
+		wait_detached(conn1);
+		let inspect = script.inspect().expect("inspect after first WindowEnd");
+		assert!(
+			inspect
 				.panes
 				.iter()
-				.any(|p| p.pane == pane_id && p.exited.is_none() && !p.hibernated)
-			{
-				break;
-			}
-			assert!(Instant::now() < deadline, "WindowEnd ended a session another window still holds");
-			thread::sleep(Duration::from_millis(10));
-		}
+				.any(|p| p.pane == pane_id && p.exited.is_none() && !p.hibernated),
+			"WindowEnd ended a session another window still holds"
+		);
 
 		// The last window holding key "2" ends the session.
 		assert_eq!(close(&mut second, Target::WindowEnd), Closing::Closed);
+		wait_detached(conn2);
 		let deadline = Instant::now() + Duration::from_secs(5);
 		while script
 			.inspect()

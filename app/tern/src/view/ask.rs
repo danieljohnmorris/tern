@@ -1270,13 +1270,38 @@ mod tests {
 		app.render();
 		assert_eq!(guard::close(&mut app, guard::Target::Window), guard::Closing::Asking);
 		let layers = app.ui.query_all(".mdl-layer").expect("selector");
-		let text: String = layers
+		let open: Vec<String> = layers
 			.into_iter()
 			.filter(|&l| !app.ui.is_exiting(l))
 			.map(|l| app.ui.text_content(l))
 			.collect();
+		assert_eq!(open.len(), 1, "{open:?}");
+		let text = &open[0];
 		let keeps = tr!("stage.ask.keeps_programs");
+		let ends = tr!("stage.ask.programs_end");
+		let shells_end = tr!("stage.ask.shells_end");
 		assert!(text.contains(&keeps[..]), "{text}");
+		assert!(
+			!text.contains(&ends[..]) && !text.contains(&shells_end[..]),
+			"detach dialog must not claim programs end: {text}"
+		);
+
+		// An unattached window ends its programs, so it says so.
+		let mut unattached = sleeping(ConfirmClose::Always);
+		unattached.ui.set_viewport(1280.0, 800.0, 1.0);
+		unattached.render();
+		assert_eq!(guard::close(&mut unattached, guard::Target::WindowEnd), guard::Closing::Asking);
+		let layers = unattached.ui.query_all(".mdl-layer").expect("selector");
+		let text: String = layers
+			.into_iter()
+			.filter(|&l| !unattached.ui.is_exiting(l))
+			.map(|l| unattached.ui.text_content(l))
+			.collect();
+		assert!(
+			text.contains(&ends[..]) || text.contains(&shells_end[..]),
+			"unattached close must say programs end: {text}"
+		);
+		assert!(!text.contains(&keeps[..]), "{text}");
 	}
 
 	/// A question the system couldn't show (Linux without `zenity` or

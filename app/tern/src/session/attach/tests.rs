@@ -61,6 +61,41 @@ fn restart_is_one_replacement_even_if_the_mirror_missed_the_wake() {
 
 #[cfg(desktop)]
 #[test]
+fn close_window_publishes_final_layout_before_close_window() {
+	use crate::daemon::{
+		client,
+		identity::Identity,
+		wire::{Request, VERSION},
+	};
+
+	let (client, sent) = client::recording(VERSION, None);
+	let mut session = Session::new(crate::settings::Settings::default(), std::env::temp_dir(), true);
+	session.attach(client, Welcome {
+		ids:      1,
+		layout:   None,
+		identity: Identity::local(),
+		conn:     1,
+		build:    None,
+		version:  VERSION,
+		plugins:  None,
+		window:   Some(String::new()),
+	});
+	session.set_wake(stencil_thread::Wake::Noop);
+	session.new_tab();
+	sent.lock().clear();
+	session.close_window();
+	let sent = sent.lock();
+	let layout = sent
+		.iter()
+		.position(|r| matches!(r, Request::Layout(_) | Request::SwapLayout { .. }));
+	let close = sent.iter().position(|r| matches!(r, Request::CloseWindow));
+	assert!(layout.is_some(), "close_window publishes the final layout");
+	assert!(close.is_some(), "close_window sends CloseWindow");
+	assert!(layout < close, "layout must precede CloseWindow");
+}
+
+#[cfg(desktop)]
+#[test]
 fn sleeping_paste_keeps_image_only_clipboard_data() {
 	use stencil_term::Link;
 	let (client, sent) = crate::daemon::client::recording(crate::daemon::wire::VERSION, None);
