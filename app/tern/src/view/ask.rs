@@ -1240,6 +1240,45 @@ mod tests {
 		assert!(app.close_window);
 	}
 
+	/// Closing an attached window (a detach) says its programs keep running
+	/// in the background, and asks under `ConfirmClose::Always`.
+	#[cfg(desktop)]
+	#[test]
+	fn closing_an_attached_window_says_programs_keep_running() {
+		use stencil_thread::Wake;
+
+		use crate::daemon::{
+			client::{self, Welcome},
+			identity::Identity,
+			wire,
+		};
+
+		let mut app = sleeping(ConfirmClose::Always);
+		let (client, _sent) = client::recording(wire::VERSION, None);
+		app.session.attach(client, Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  wire::VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		});
+		app.session.set_wake(Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+		assert_eq!(guard::close(&mut app, guard::Target::Window), guard::Closing::Asking);
+		let layers = app.ui.query_all(".mdl-layer").expect("selector");
+		let text: String = layers
+			.into_iter()
+			.filter(|&l| !app.ui.is_exiting(l))
+			.map(|l| app.ui.text_content(l))
+			.collect();
+		let keeps = tr!("stage.ask.keeps_programs");
+		assert!(text.contains(&keeps[..]), "{text}");
+	}
+
 	/// A question the system couldn't show (Linux without `zenity` or
 	/// `kdialog`) is drawn instead: Esc answers its cancel button, leaving the
 	/// link closed, and ⏎ its default one, opening it.

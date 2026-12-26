@@ -378,6 +378,16 @@ mod tests {
 		}
 	}
 
+	/// Close Window & End Sessions (the command) closes the window through
+	/// [`Target::WindowEnd`], ending its sessions.
+	#[test]
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	fn close_window_end_sessions_command_closes_the_window() {
+		let mut app = app();
+		Command::CloseWindowEndSessions.run(&mut app);
+		assert!(app.close_window, "Close Window & End Sessions closes the window");
+	}
+
 	/// A closed note's Undo never runs out in a window that closed: ⌘W with
 	/// no tab open and the close button delete it as quitting does.
 	#[test]
@@ -522,6 +532,96 @@ mod tests {
 			thread::sleep(Duration::from_millis(10));
 		}
 		primary.session.close_window();
+		script.shutdown(true).expect("stop private daemon");
+	}
+
+	/// Close Window & End Sessions keeps a session open in another window:
+	/// the daemon leaves its programs running while another window holds
+	/// the key, and ends them once the last one closes for good.
+	#[test]
+	#[cfg(all(unix, desktop))]
+	fn window_end_keeps_sessions_open_in_another_window() {
+		use std::{
+			thread,
+			time::{Duration, Instant},
+		};
+
+		use crate::daemon::{client::Client, wire::ClientKind};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let socket = crate::daemon::private_socket(dir.path());
+		let served = socket.clone();
+		stencil_thread::Builder::new("tern-guard-mirror", stencil_thread::Qos::User)
+			.spawn(move || crate::daemon::serve(&served))
+			.expect("daemon thread");
+
+		let connect = |kind, key: &str| {
+			let deadline = Instant::now() + Duration::from_secs(5);
+			loop {
+				match Client::connect_as(&socket, kind, key) {
+					Ok(attached) => break attached,
+					Err(error) => assert!(Instant::now() < deadline, "no daemon: {error}"),
+				}
+				thread::sleep(Duration::from_millis(5));
+			}
+		};
+
+		let attach_window = |key: &str| {
+			let (client, welcome) = connect(ClientKind::Window, key);
+			let settings = Settings {
+				shell: String::from("/bin/sh"),
+				confirm_close: ConfirmClose::Never,
+				..Default::default()
+			};
+			let mut session = Session::new(settings, dir.path().to_path_buf(), true);
+			session.set_window_key(String::from(key));
+			session.attach(client, welcome);
+			session.set_wake(stencil_thread::Wake::Noop);
+			Tern::new(session)
+		};
+
+		let (script, _) = connect(ClientKind::Cli, "2");
+		let mut first = attach_window("2");
+		let mut second = attach_window("2");
+		let pane_id = first.session.new_agent_block(String::from("sleep 60"));
+		assert!(
+			first
+				.session
+				.pane(pane_id)
+				.expect("live pane")
+				.runs_program()
+		);
+
+		// Both windows hold key "2": ending sessions from one keeps the
+		// other's programs running.
+		assert_eq!(close(&mut first, Target::WindowEnd), Closing::Closed);
+		let deadline = Instant::now() + Duration::from_secs(5);
+		loop {
+			let inspect = script.inspect().expect("inspect after first WindowEnd");
+			if inspect
+				.panes
+				.iter()
+				.any(|p| p.pane == pane_id && p.exited.is_none() && !p.hibernated)
+			{
+				break;
+			}
+			assert!(Instant::now() < deadline, "WindowEnd ended a session another window still holds");
+			thread::sleep(Duration::from_millis(10));
+		}
+
+		// The last window holding key "2" ends the session.
+		assert_eq!(close(&mut second, Target::WindowEnd), Closing::Closed);
+		let deadline = Instant::now() + Duration::from_secs(5);
+		while script
+			.inspect()
+			.expect("inspect after last WindowEnd")
+			.panes
+			.iter()
+			.any(|p| p.pane == pane_id)
+		{
+			assert!(Instant::now() < deadline, "WindowEnd did not end the last window's PTY");
+			thread::sleep(Duration::from_millis(10));
+		}
 		script.shutdown(true).expect("stop private daemon");
 	}
 }
