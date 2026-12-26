@@ -1017,49 +1017,25 @@ mod tests {
 
 	#[test]
 	fn two_finger_swipe_does_not_toggle_sidebar_when_git_dialog_is_open() {
-		use stencil_ui::ScrollPhase::{Began, Changed, Ended};
 		let mut app = app(Layout::Studio, TabOrientation::Vertical);
-		// Open the git dialog to simulate the condition
-		app.git.dialog.form = Some(crate::view::git::dialog::Form::Commit { message: String::new() });
+		let origin = crate::view::git::Origin::repo(stencil_git::repos::Place::local("/tmp".into()));
+		crate::view::git::dialog::open(&mut app, &origin, crate::view::git::dialog::Form::AddRemote);
 		assert!(crate::view::git::dialog::is_open(&app));
-		
-		// Attempt a two-finger swipe left
-		play(&mut app, &[
-			pad(0.0, 0.0, Began),
-			pad(90.0, 0.0, Changed),
-			pad(90.0, 0.0, Changed),
-			pad(0.0, 0.0, Ended),
-		]);
-		
-		// Sidebar should remain unchanged
+		swipe_x(&mut app, 90.0);
 		assert_eq!(hidden(&app), Some(false), "swipe should not toggle when git dialog is open");
 	}
 
 	#[test]
 	fn stranded_claimed_state_does_not_cause_wrong_direction_commit() {
-		use stencil_ui::ScrollPhase::{Began, Changed, Canceled, Ended};
 		let mut app = app(Layout::Studio, TabOrientation::Vertical);
-		
-		// Start a left swipe (would hide)
-		play(&mut app, &[
-			pad(0.0, 0.0, Began),
-			pad(45.0, 0.0, Changed),
-		]);
-		
-		// Cancel it (simulates git block claiming mid-swipe)
-		play(&mut app, &[
-			pad(45.0, 0.0, Canceled),
-		]);
-		
-		// Now start a right swipe (would show)
-		play(&mut app, &[
-			pad(0.0, 0.0, Began),
-			pad(-90.0, 0.0, Changed),
-			pad(-90.0, 0.0, Changed),
-			pad(0.0, 0.0, Ended),
-		]);
-		
-		// Should not have committed the previous left swipe's action
+		let body = app.ui.body();
+		app.ui.set_state(body, SwipeGate {
+			free:    true,
+			shown:   true,
+			claimed: true,
+			hide:    true,
+		});
+		swipe_x(&mut app, -90.0);
 		assert_eq!(hidden(&app), Some(false), "sidebar should not toggle from stranded state");
 	}
 }
