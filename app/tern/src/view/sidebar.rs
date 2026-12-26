@@ -1050,27 +1050,25 @@ mod tests {
 		);
 	}
 
-	/// A swipe whose `Began` another handler prevented (peek claims it) still
-	/// clears a stranded claim, so its `Ended` cannot commit the stale action.
+	/// A swipe whose `Began` another handler prevented still clears a
+	/// stranded claim, so a later end cannot commit the stale action.
 	#[test]
 	fn a_prevented_began_clears_a_stranded_claim() {
-		use stencil_ui::ScrollPhase::{Began, Changed, Ended};
 		let mut app = app(Layout::Studio, TabOrientation::Vertical);
 		let body = app.ui.body();
+		app.ui
+			.on_capture(body, stencil_ui::EventKind::Swipe, |_doc, ev| {
+				if ev.phase == stencil_ui::ScrollPhase::Began {
+					ev.prevent();
+				}
+			});
 		app.ui.set_state(body, SwipeGate {
 			free:    true,
 			shown:   true,
 			claimed: true,
 			hide:    true,
 		});
-		// A vertical two-finger gesture: peek claims `Began`, not `Ended`.
-		play(&mut app, &[
-			pad(0.0, 0.0, Began),
-			pad(0.0, 12.0, Changed),
-			pad(0.0, 90.0, Changed),
-			pad(0.0, 90.0, Changed),
-			pad(0.0, 0.0, Ended),
-		]);
+		swipe_x(&mut app, 90.0);
 		assert!(
 			!app.ui.state::<SwipeGate>(body).expect("gate").claimed,
 			"a prevented Began clears the stranded claim"
