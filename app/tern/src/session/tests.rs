@@ -541,6 +541,7 @@ fn only_new_tab_and_the_group_plus_join_and_expand_a_group() {
 fn plus_button_stays_outside_group_when_active_tab_is_grouped() {
 	let mut s = session();
 	let first = s.tabs[0].id;
+	s.new_tab();
 	let second = s.tabs[1].id;
 	let group = s
 		.create_group(&[first, second], "work".into(), None)
