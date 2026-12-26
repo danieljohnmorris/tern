@@ -171,3 +171,50 @@ fn a_thinking_slider_without_auto_still_starts_at_off() {
 	let level = ui.query_all(".pk-level").expect("selector")[0];
 	assert_eq!(attr(&pane, level, "data-heat").as_deref(), Some("0"));
 }
+
+#[test]
+fn a_missing_thinking_value_keeps_the_previous_step_instead_of_off() {
+	let mut pane = Pane::new();
+	let steps = json!([
+		{"id": "auto", "label": "Auto"},
+		{"id": "off", "label": "Off"},
+		{"id": "minimal", "label": "Min"},
+		{"id": "low", "label": "Low"},
+		{"id": "medium", "label": "Med"},
+		{"id": "high", "label": "High"},
+		{"id": "xhigh", "label": "XHigh"}
+	]);
+	pane.frame(json!([
+		["add", "layer", "s1", null, {"id": "layer", "k": "col"}],
+		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
+			"title": "Models",
+			"items": [{"id": "demo/demo", "label": "demo"}],
+			"level": {"label": "Thinking", "steps": steps, "value": "medium"}
+		}}]
+	]));
+	pane.sync();
+	pane.sync();
+	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
+	assert_eq!(attr(&pane, track, "aria-valuetext").as_deref(), Some("Med"));
+
+	pane.frame(json!([["set", "pk", {"level": {
+		"label": "Thinking",
+		"steps": [
+			{"id": "auto", "label": "Auto"},
+			{"id": "off", "label": "Off"},
+			{"id": "minimal", "label": "Min"},
+			{"id": "low", "label": "Low"},
+			{"id": "medium", "label": "Med"},
+			{"id": "high", "label": "High"},
+			{"id": "xhigh", "label": "XHigh"}
+		],
+		"value": "not-a-level"
+	}}]]));
+	pane.sync();
+	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
+	assert_eq!(
+		attr(&pane, track, "aria-valuetext").as_deref(),
+		Some("Med"),
+		"an unknown value keeps Medium rather than falling back to Off"
+	);
+}
