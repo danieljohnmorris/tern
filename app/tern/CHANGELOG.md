@@ -13,6 +13,10 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
+### Fixed
+
+- Off and Auto thinking look different on the ring, and Off stays at the empty start of the thinking slider
+
 ## 1.0.4
 
 ### Added
