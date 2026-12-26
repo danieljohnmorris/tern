@@ -1932,6 +1932,10 @@ impl Session {
 	/// redialled, the redial's worker says it there once it reaches one
 	/// ([`Redial::closed`]). The window publishes nothing more.
 	pub fn close_window(&mut self) {
+		// Publish the final structure while the clients are still connected,
+		// so the daemon keeps it before `CloseWindow` arrives and a reopened
+		// session restores the right layout rather than a stale one.
+		self.publish();
 		#[cfg(native)]
 		{
 			self.attached.connecting = None;
