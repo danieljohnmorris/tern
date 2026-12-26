@@ -13,14 +13,15 @@ versions (`src/changelog.rs`).
 
 ## Unreleased
 
-## 1.0.4
-
 ### Added
-
 
 #### Tabs
 
 - **Tab groups**: organize tabs into named, colored groups you can collapse, expand and drag together in the tab bar, Rail and vertical list
+
+## 1.0.4
+
+### Added
 
 - **Sound while Tern is in front**: hear an agent in another pane waiting for you or ending its turn (Settings › Agents › Notifications, off by default)
 

@@ -546,19 +546,26 @@ fn plus_button_stays_outside_group_when_active_tab_is_grouped() {
 	let group = s
 		.create_group(&[first, second], "work".into(), None)
 		.unwrap();
+	s.nav.landing = Landing::Tab;
+	s.new_tab();
+	let third = s.tabs[2].id;
+	assert_eq!(s.tabs[2].group, None, "third tab is outside the group");
 
 	// Select a tab that's in the group
 	s.select_tab(0);
 	assert_eq!(s.tab().unwrap().group, Some(group));
 
 	// Simulate clicking the + button (Landing::Tab path)
-	// This should create a new tab OUTSIDE the group
+	// This should create a new tab OUTSIDE the group, at the end
 	s.nav.landing = Landing::Tab;
 	s.new_tab();
 
-	// New tab should NOT be in the group
-	assert_eq!(s.tab().unwrap().group, None, "+ button should stay outside group");
-	assert_ne!(s.nav.active, 1, "new tab should be inserted after active");
+	assert_eq!(s.tabs.len(), 4);
+	assert_eq!(s.nav.active, 3, "+ button opens at the end");
+	assert_eq!(s.tabs[3].group, None, "+ button should stay outside group");
+	assert_eq!(s.tabs[0].group, Some(group));
+	assert_eq!(s.tabs[1].group, Some(group));
+	assert_eq!(s.tabs[2].id, third);
 }
 
 #[test]
