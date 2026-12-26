@@ -1278,8 +1278,8 @@ mod tests {
 		assert_eq!(open.len(), 1, "{open:?}");
 		let text = &open[0];
 		let keeps = tr!("stage.ask.keeps_programs");
-		let ends = tr!("stage.ask.programs_end");
-		let shells_end = tr!("stage.ask.shells_end");
+		let ends = tr!("stage.ask.window_end_programs");
+		let shells_end = tr!("stage.ask.window_end_shells");
 		assert!(text.contains(&keeps[..]), "{text}");
 		assert!(
 			!text.contains(&ends[..]) && !text.contains(&shells_end[..]),
