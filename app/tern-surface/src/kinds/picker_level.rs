@@ -48,28 +48,31 @@ const RUNGS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "max"];
 /// A mounted level slider.
 pub struct Level {
 	/// The root, `div.pk-level`.
-	el:     NodeId,
-	label:  NodeId,
-	track:  NodeId,
-	glow:   NodeId,
-	fill:   NodeId,
-	ticks:  NodeId,
+	el:      NodeId,
+	label:   NodeId,
+	track:   NodeId,
+	glow:    NodeId,
+	fill:    NodeId,
+	ticks:   NodeId,
 	/// The thinking ring in the chip, and what it drew.
-	ring:   NodeId,
-	glyph:  Glyph,
+	ring:    NodeId,
+	glyph:   Glyph,
 	/// The value's name in the chip, and the dim note after it (`detail`).
-	name:   NodeId,
-	note:   NodeId,
+	name:    NodeId,
+	note:    NodeId,
 	/// The steps' ids and labels, low to high.
-	steps:  Vec<(String, String)>,
+	steps:   Vec<(String, String)>,
 	/// The step the program set.
-	value:  usize,
+	value:   usize,
+	/// The id of the step last shown, kept across a hidden frame
+	/// (`steps` cleared) so a hide/show cycle keeps the step by id.
+	last_id: Option<String>,
 	/// The step shown: the program's, or the one under a drag.
-	shown:  usize,
+	shown:   usize,
 	/// A press is dragging across the steps.
-	drag:   bool,
+	drag:    bool,
 	/// Drawn but frozen (`disabled`).
-	frozen: bool,
+	frozen:  bool,
 }
 
 /// Appends a `<tag class=class>` to `parent`.
@@ -165,6 +168,7 @@ pub fn mount(cx: &mut Cx<'_>, sheet: NodeId, before: NodeId, picker: &str) -> Le
 		note,
 		steps: Vec::new(),
 		value: 0,
+		last_id: None,
 		shown: 0,
 		drag: false,
 		frozen: false,
@@ -304,17 +308,19 @@ pub fn draw(ui: &mut Document, lv: &mut Level, p: Option<Props<'_>>) {
 	}
 	// A value missing from the new steps keeps the previous step by id.
 	// After thinking steps are reordered, index 0 is `off`, so falling back
-	// to 0 would silently select Off.
-	let kept = lv.steps.get(lv.value).map(|(id, _)| id.clone());
+	// to 0 would silently select Off. `last_id` survives a hidden frame
+	// (`lv.steps.clear()`), so a hide/show cycle keeps the step too; with
+	// no previous step, prefer the first step that is not `off`.
 	lv.value = p
 		.str("value")
 		.and_then(|v| steps.iter().position(|(id, _)| id == v))
 		.or_else(|| {
-			kept
+			lv.last_id
 				.as_deref()
 				.and_then(|id| steps.iter().position(|(step, _)| step == id))
 		})
-		.unwrap_or_else(|| lv.value.min(steps.len() - 1));
+		.unwrap_or_else(|| steps.iter().position(|(id, _)| id != "off").unwrap_or(0));
+	lv.last_id = steps.get(lv.value).map(|(id, _)| id.clone());
 	lv.steps = steps;
 	let reason = disabled(p.get("disabled"));
 	lv.frozen = reason.is_some();

@@ -218,3 +218,85 @@ fn a_missing_thinking_value_keeps_the_previous_step_instead_of_off() {
 		"an unknown value keeps Medium rather than falling back to Off"
 	);
 }
+
+#[test]
+fn an_unknown_thinking_value_on_first_draw_does_not_select_off() {
+	let mut pane = Pane::new();
+	pane.frame(json!([
+		["add", "layer", "s1", null, {"id": "layer", "k": "col"}],
+		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
+			"title": "Models",
+			"items": [{"id": "demo/demo", "label": "demo"}],
+			"level": {
+				"label": "Thinking",
+				"steps": [
+					{"id": "auto", "label": "Auto"},
+					{"id": "off", "label": "Off"},
+					{"id": "minimal", "label": "Min"},
+					{"id": "low", "label": "Low"},
+					{"id": "medium", "label": "Med"},
+					{"id": "high", "label": "High"}
+				],
+				"value": "not-a-level"
+			}
+		}}]
+	]));
+	pane.sync();
+	pane.sync();
+	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
+	assert_eq!(
+		attr(&pane, track, "aria-valuetext").as_deref(),
+		Some("Auto"),
+		"an unknown value on the first draw does not claim the program is Off"
+	);
+}
+
+#[test]
+fn a_hidden_thinking_level_keeps_its_step_by_id() {
+	let mut pane = Pane::new();
+	let steps = json!([
+		{"id": "auto", "label": "Auto"},
+		{"id": "off", "label": "Off"},
+		{"id": "minimal", "label": "Min"},
+		{"id": "low", "label": "Low"},
+		{"id": "medium", "label": "Med"},
+		{"id": "high", "label": "High"}
+	]);
+	pane.frame(json!([
+		["add", "layer", "s1", null, {"id": "layer", "k": "col"}],
+		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
+			"title": "Models",
+			"items": [{"id": "demo/demo", "label": "demo"}],
+			"level": {"label": "Thinking", "steps": steps, "value": "medium"}
+		}}]
+	]));
+	pane.sync();
+	pane.sync();
+	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
+	assert_eq!(attr(&pane, track, "aria-valuetext").as_deref(), Some("Med"));
+
+	// Hide the level for a frame: the steps clear, the kept id must survive.
+	pane.frame(
+		json!([["set", "pk", {"level": {"label": "Thinking", "steps": [], "value": "medium"}}]]),
+	);
+	pane.sync();
+	pane.frame(json!([["set", "pk", {"level": {
+		"label": "Thinking",
+		"steps": [
+			{"id": "auto", "label": "Auto"},
+			{"id": "off", "label": "Off"},
+			{"id": "minimal", "label": "Min"},
+			{"id": "low", "label": "Low"},
+			{"id": "medium", "label": "Med"},
+			{"id": "high", "label": "High"}
+		],
+		"value": "not-a-level"
+	}}]]));
+	pane.sync();
+	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
+	assert_eq!(
+		attr(&pane, track, "aria-valuetext").as_deref(),
+		Some("Med"),
+		"a hide/show cycle keeps Medium rather than clamping onto another step"
+	);
+}
