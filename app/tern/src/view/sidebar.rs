@@ -191,7 +191,7 @@ pub(super) fn sync_swipe_gate(app: &mut Tern) {
 /// it. The document's [`stencil_ui::SwipeTuning`] decides, commits and
 /// cancels; a short or flicked-back swipe leaves the column as it was.
 fn swipe(doc: &mut Document, ev: &mut Event) {
-	if ev.swipe_kind != SwipeKind::Scroll || ev.is_prevented() {
+	if ev.swipe_kind != SwipeKind::Scroll {
 		return;
 	}
 	let Some(direction) = ev.swipe else {
@@ -199,26 +199,33 @@ fn swipe(doc: &mut Document, ev: &mut Event) {
 	};
 	let body = doc.body();
 	let mut gate = doc.state::<SwipeGate>(body).copied().unwrap_or_default();
-	match ev.phase {
-		ScrollPhase::Began => {
-			gate.claimed = false;
-			if !gate.allows(direction) {
+	if ev.phase == ScrollPhase::Began {
+		// Clear any stranded claim before the checks, and persist it: a
+		// later swipe must not commit a stale hide/show.
+		gate.claimed = false;
+		doc.set_state(body, gate);
+		if ev.is_prevented() || !gate.allows(direction) {
+			return;
+		}
+		gate.claimed = true;
+		gate.hide = direction == SwipeDirection::Left;
+		doc.set_state(body, gate);
+		ev.prevent();
+		let hide = gate.hide;
+		super::defer(doc, move |app| {
+			if swipe_allows(app, hide) {
 				return;
 			}
-			gate.claimed = true;
-			gate.hide = direction == SwipeDirection::Left;
-			doc.set_state(body, gate);
-			ev.prevent();
-			let hide = gate.hide;
-			super::defer(doc, move |app| {
-				if swipe_allows(app, hide) {
-					return;
-				}
-				if let Some(g) = app.ui.state_mut::<SwipeGate>(app.ui.body()) {
-					g.claimed = false;
-				}
-			});
-		},
+			if let Some(g) = app.ui.state_mut::<SwipeGate>(app.ui.body()) {
+				g.claimed = false;
+			}
+		});
+		return;
+	}
+	if ev.is_prevented() {
+		return;
+	}
+	match ev.phase {
 		ScrollPhase::Changed => {
 			if gate.claimed {
 				ev.prevent();
@@ -242,7 +249,7 @@ fn swipe(doc: &mut Document, ev: &mut Event) {
 			doc.set_state(body, gate);
 			ev.prevent();
 		},
-		ScrollPhase::None => {},
+		ScrollPhase::Began | ScrollPhase::None => {},
 	}
 }
 
@@ -1037,5 +1044,37 @@ mod tests {
 		});
 		swipe_x(&mut app, -90.0);
 		assert_eq!(hidden(&app), Some(false), "sidebar should not toggle from stranded state");
+		assert!(
+			!app.ui.state::<SwipeGate>(body).expect("gate").claimed,
+			"a new gesture clears the stranded claim"
+		);
+	}
+
+	/// A swipe whose `Began` another handler prevented (peek claims it) still
+	/// clears a stranded claim, so its `Ended` cannot commit the stale action.
+	#[test]
+	fn a_prevented_began_clears_a_stranded_claim() {
+		use stencil_ui::ScrollPhase::{Began, Changed, Ended};
+		let mut app = app(Layout::Studio, TabOrientation::Vertical);
+		let body = app.ui.body();
+		app.ui.set_state(body, SwipeGate {
+			free:    true,
+			shown:   true,
+			claimed: true,
+			hide:    true,
+		});
+		// A vertical two-finger gesture: peek claims `Began`, not `Ended`.
+		play(&mut app, &[
+			pad(0.0, 0.0, Began),
+			pad(0.0, 12.0, Changed),
+			pad(0.0, 90.0, Changed),
+			pad(0.0, 90.0, Changed),
+			pad(0.0, 0.0, Ended),
+		]);
+		assert!(
+			!app.ui.state::<SwipeGate>(body).expect("gate").claimed,
+			"a prevented Began clears the stranded claim"
+		);
+		assert_eq!(hidden(&app), Some(false), "no stale hide committed");
 	}
 }
