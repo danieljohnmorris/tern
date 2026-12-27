@@ -1,4 +1,4 @@
-//! The sidebar: the vertical tab column (`vtabs`, while tabs are vertical):
+//! The sidebar: Rail's own tab bar or the vertical tab list (`vtabs`):
 //! every session's tabs grouped by session, the tab filter at its foot and,
 //! under it in studio, the inbox bell ([`inbox::foot_badge`]).
 //!
@@ -112,12 +112,6 @@ pub fn mount(app: &mut Tern) {
 	app.ui.on_event(body, EventKind::PointerLeave, |doc, _| {
 		super::defer_tracked(doc, |app| pointer(app, None));
 	});
-	// The widget bar can move the edge past a stationary pointer.
-	app.ui.observe_size(side, |doc, _, _| {
-		if let Some(pos) = doc.input().pointer() {
-			super::defer_tracked(doc, move |app| pointer(app, Some((pos.x, pos.y))));
-		}
-	});
 	for kind in [EventKind::FocusIn, EventKind::FocusOut] {
 		app.ui
 			.on_event(body, kind, |doc, _| super::defer_tracked(doc, sync));
@@ -140,7 +134,7 @@ pub fn mount(app: &mut Tern) {
 /// synchronously.
 #[derive(Clone, Copy, Default)]
 struct SwipeGate {
-	/// Vertical tabs and no blocking overlay (see [`swipe_free`]).
+	/// A tab column and no blocking overlay (see [`swipe_free`]).
 	free:    bool,
 	/// The column is showing (`tabs_autohide` off).
 	shown:   bool,
@@ -284,6 +278,16 @@ pub fn mount_rail_grip(doc: &mut Document, bar: NodeId) {
 
 /// Mounts one resize grip into `parent`.
 fn mount_grip(doc: &mut Document, parent: NodeId, class: &'static str, vertical: bool) {
+	// The widget bar can move either drawer's edge past a stationary pointer.
+	doc.observe_size(parent, |doc, node, _| {
+		if let Some(pos) = doc.input().pointer() {
+			super::defer_tracked(doc, move |app| {
+				if autohide(app) && drawer(app) == node {
+					pointer(app, Some((pos.x, pos.y)));
+				}
+			});
+		}
+	});
 	let description =
 		stencil_i18n::tr!("files_carly.files_mod.drag_to_resize_double_click_for_the_default_width");
 	let grip = ui!(retain doc, parent =>
@@ -465,16 +469,23 @@ fn grip_dblclick(app: &mut Tern) {
 	set_width(app, None);
 }
 
-/// Whether the column auto-hides: vertical tabs with
-/// [`Settings::tabs_autohide`](crate::settings::Settings) on.
+/// Rail's own bar is the whole drawer when the grouped list is off.
+fn drawer(app: &Tern) -> NodeId {
+	if vtabs::vertical(app) {
+		app.regions.sidebar
+	} else {
+		super::tabbar::bar(app)
+	}
+}
+
 fn autohide(app: &Tern) -> bool {
-	vtabs::vertical(app) && app.session.settings.tabs_autohide
+	hidden(app) == Some(true)
 }
 
 /// Whether the column is hidden ([`toggle`]); `None` without one (tabs
 /// along the top: the View menu's Hide Sidebar is disabled).
 pub fn hidden(app: &Tern) -> Option<bool> {
-	vtabs::vertical(app).then_some(app.session.settings.tabs_autohide)
+	vtabs::column(app).then_some(app.session.settings.tabs_autohide)
 }
 
 /// Hides the column to its strip, or shows it again, and saves it.
@@ -530,7 +541,7 @@ fn pointer(app: &mut Tern, at: Option<(f32, f32)>) {
 	}
 	let showing = out(app);
 	let zoom = super::zoom::factor(app);
-	let side = app.regions.sidebar;
+	let side = drawer(app);
 	let rect = app.ui.rect_now(side).raw();
 	let x = at.and_then(|(x, y)| (y < rect.bottom()).then_some(x));
 	// Ignore the slide transform so the opening drawer keeps its full width.
@@ -579,11 +590,12 @@ fn visibility(app: &mut Tern, side: NodeId) {
 	let menu = hidden(app);
 	let auto = menu == Some(true);
 	let html = app.ui.root();
-	// The column cuts through native pages for the full slide, in either
-	// direction. Only the visible part of its transparent head cuts through.
-	app.ui.memo::<Sidebar, _>(side, menu, |doc, side| {
+	let list = vtabs::vertical(app);
+	// The drawer cuts through native pages for the full slide. Its separate
+	// transparent header only cuts through while visible.
+	app.ui.memo::<Sidebar, _>(side, (menu, list), |doc, side| {
 		doc.toggle_class(html, "tabs-auto", auto);
-		doc.set_native_hole(side, auto);
+		doc.set_native_hole(side, auto && list);
 		super::defer(doc, |app| app.bar.set_bar(super::window::menu_bar(app)));
 	});
 	if !auto {
@@ -598,7 +610,7 @@ fn visibility(app: &mut Tern, side: NodeId) {
 	ui!(patch &mut app.ui, html => <html class:tn-vt-out={out}/>);
 	let head = matches!(super::shell::layout(app), Some(Layout::Rail | Layout::Studio));
 	let bar = super::tabbar::bar(app);
-	app.ui.set_native_hole(bar, auto && head && out);
+	app.ui.set_native_hole(bar, auto && head && (!list || out));
 }
 
 /// Whether the auto-hidden column is out (automation state; `false` while
@@ -946,6 +958,38 @@ mod tests {
 			pad(dx, 0.0, Changed),
 			pad(0.0, 0.0, Ended),
 		]);
+	}
+
+	#[test]
+	fn rail_swipes_move_the_native_column_and_reclaim_its_space() {
+		let mut app = app(Layout::Rail, TabOrientation::Horizontal);
+		let bar = super::super::tabbar::bar(&app);
+		let panel = app.regions.panel;
+		let width = app.ui.rect(bar).raw().w;
+		assert!(width > STRIP);
+		swipe_x(&mut app, 90.0);
+		app.ui.update(200.0);
+		app.ui.update(600.0);
+		assert!((app.ui.rect(panel).raw().x - STRIP).abs() < 1.0);
+		assert!((app.ui.rect(bar).raw().right() - STRIP).abs() < 1.0);
+
+		play(&mut app, &[InputEvent::PointerMove {
+			x:       2.0,
+			y:       300.0,
+			pointer: Pointer::MOUSE,
+			mods:    Modifiers::default(),
+		}]);
+		stencil_window::update(&mut app, 800.0);
+		app.drain_deferred();
+		stencil_window::update(&mut app, 1200.0);
+		assert!(out(&app));
+		assert!(app.ui.rect(bar).raw().x.abs() < 1.0);
+		assert!((app.ui.rect(panel).raw().x - STRIP).abs() < 1.0);
+		swipe_x(&mut app, -90.0);
+		app.ui.update(1600.0);
+		assert_eq!(hidden(&app), Some(false));
+		assert!((app.ui.rect(panel).raw().x - width).abs() < 1.0);
+		assert_eq!(app.session.settings.tabs, TabOrientation::Horizontal);
 	}
 
 	#[test]

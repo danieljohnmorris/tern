@@ -215,13 +215,29 @@
    on the strip slides it out over them as a glass drawer, with the bar
    that heads it in rail and studio; leaving slides it back, quicker than
    it came. */
-	html.tabs-v.tabs-auto {
+	html.lay-rail.tabs-h.tabs-auto {
+		#panel {
+			left: calc(var(--vt-strip) * var(--tn-zoom, 1));
+		}
+		&.tn-widgets #widgetbar {
+			left: var(--vt-strip);
+		}
+		#tabbar {
+			--drawer-width: var(--rail-w);
+		}
+		&:not(.tn-vt-out) .tn-rail-grip {
+			display: none;
+		}
+	}
+	html.tabs-auto {
 		/* The drawer and its reveal strip stop where the bottom widgets start. */
-		&.tn-widgets:not(.lay-dock) #sidebar {
+		&.tabs-v.tn-widgets:not(.lay-dock) #sidebar,
+		&.lay-rail.tabs-h.tn-widgets #tabbar {
 			bottom: var(--tn-wg-height);
 		}
-		#sidebar {
-			transform: translateX(calc(var(--vt-strip) - var(--vt-w)));
+		&.tabs-v #sidebar,
+		&.lay-rail.tabs-h #tabbar {
+			transform: translateX(calc(var(--vt-strip) - var(--drawer-width, var(--vt-w))));
 			transition:
 				transform 0.2s var(--ease),
 				background-color 0.2s var(--ease),
@@ -244,7 +260,8 @@
 				transition: opacity 0.16s var(--ease);
 			}
 		}
-		&.tn-vt-out #sidebar {
+		&.tabs-v.tn-vt-out #sidebar,
+		&.lay-rail.tabs-h.tn-vt-out #tabbar {
 			transform: none;
 			transition:
 				transform 0.3s var(--out),
@@ -298,7 +315,7 @@
    px at the zoom, layouts.css) */
 	#tn-band {
 		display: none;
-		html.lay-rail.tabs-v.tabs-auto &,
+		html.lay-rail.tabs-auto &,
 		html.lay-studio.tabs-v.tabs-auto &,
 		html.csd.lay-studio.tabs-v & {
 			display: block;
@@ -311,14 +328,14 @@
 			-webkit-app-region: drag;
 		}
 	}
-	html.lay-rail.tabs-v.tabs-auto {
+	html.lay-rail.tabs-auto {
 		--tn-band: max(28px, calc(40px * var(--tn-zoom, 1)));
 	}
 	html.lay-studio.tabs-v.tabs-auto,
 	html.csd.lay-studio.tabs-v {
 		--tn-band: var(--tn-bar);
 	}
-	html.lay-rail.tabs-v.tabs-auto #panel {
+	html.lay-rail.tabs-auto #panel {
 		top: var(--tn-band);
 	}
 

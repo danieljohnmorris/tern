@@ -1959,7 +1959,7 @@ impl Command {
 			#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 			Self::KeepQuick => false,
 			// A column to hide: tabs down the side.
-			Self::Sidebar => vtabs::vertical(app),
+			Self::Sidebar => vtabs::column(app),
 			Self::AgentInspector => super::inspector_dock::supported(app),
 			// The focused pane shows a chat with a prompt.
 			Self::ReplyStart => app

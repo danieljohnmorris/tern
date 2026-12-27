@@ -54,7 +54,8 @@ Tabs run along the top or down the side: Settings › Appearance › Interface
 style › Tabs, or **Toggle tab orientation** ⇧⌘S (Ctrl+Shift+\\). Side tabs
 list every session's tabs. With **Hide side tabs** on, the list tucks into
 a strip at the window's edge and slides out while the pointer rests there;
-**Show/hide sidebar** ⌘B (Ctrl+Alt+Shift+\\) hides or shows it. On a
+**Show/hide sidebar** ⌘B (Ctrl+Alt+Shift+\\) hides or shows it. This also
+works with Rail's own tab column, without switching to the grouped list. On a
 trackpad, a two-finger swipe left hides the sidebar and a swipe right
 shows it. The gesture leaves the sidebar alone if content scrolled or
 the pointer is over a horizontal scroller, Git block or carousel, even

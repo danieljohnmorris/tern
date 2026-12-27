@@ -100,6 +100,11 @@ impl Reaction for Regions {
 			.context::<ShellMode>(html)
 			.expect("window shell mode");
 		let layout = (!mode.embed && !mode.phone).then_some(chrome(app));
+		if app.ui.has_class(html, "lay-rail") != (layout == Some(Layout::Rail))
+			&& !super::vtabs::vertical(app)
+		{
+			super::keys::refresh_editor_keys(app);
+		}
 		let touch = super::phone::client(app);
 		let heads = app.session.settings.pane_headers;
 		let context = app.session.settings.context_bar;
