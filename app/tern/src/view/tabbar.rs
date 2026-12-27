@@ -377,8 +377,16 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64], painted: &[(u64, NodeId)]) ->
 			let said = second_line
 				.then(|| match painted.iter().find(|(id, _)| *id == t.id) {
 					Some(&(_, root)) => tabrow::said(&app.ui, root).map(str::to_owned),
-					// A folded tab has no painted line; don't take its screen either.
-					None if t.group.and_then(|id| s.group_of(id)).is_some_and(|g| g.collapsed) => None,
+					// A folded tab has no painted line; don't take its screen
+					// either.
+					None
+						if t
+							.group
+							.and_then(|id| s.group_of(id))
+							.is_some_and(|g| g.collapsed) =>
+					{
+						None
+					},
 					None => tabrow::Line::said(s, &deck),
 				})
 				.flatten();
@@ -817,6 +825,7 @@ fn pick(app: &mut Tern, index: usize, mods: Modifiers) -> bool {
 	let order: Vec<u64> = s
 		.space_tabs(s.space)
 		.into_iter()
+		.filter(|&i| pickable(s, &s.tabs[i]))
 		.map(|i| s.tabs[i].id)
 		.collect();
 	let (Some(id), Some(active)) = (s.tabs.get(index).map(|t| t.id), s.tab().map(|t| t.id)) else {
@@ -869,8 +878,16 @@ pub fn picked(app: &Tern) -> Vec<u64> {
 	ids
 }
 
+fn pickable(s: &Session, tab: &crate::session::Tab) -> bool {
+	tab.space == s.space
+		&& !tab
+			.group
+			.and_then(|id| s.group_of(id))
+			.is_some_and(|g| g.collapsed)
+}
+
 fn retain_picked(s: &Session, ids: &mut Vec<u64>) {
-	ids.retain(|&id| s.tabs.iter().any(|t| t.id == id && t.space == s.space));
+	ids.retain(|&id| s.tab_by_id(id).is_some_and(|t| pickable(s, t)));
 	if ids.len() < 2 || !s.tab().is_some_and(|t| ids.contains(&t.id)) {
 		ids.clear();
 	}
@@ -1309,11 +1326,18 @@ fn sync_for(app: &mut Tern, change: Change) {
 		.iter()
 		.copied()
 		.find(|&(_, root)| app.ui.has_class(root, "on"));
+	let previous = active.map(|(id, _)| StripKey::Tab(id)).or_else(|| {
+		live_items.iter().find_map(|&(key, node)| {
+			(app.ui.has_class(node, "collapsed") && app.ui.has_class(node, "has-active"))
+				.then_some(key)
+		})
+	});
 	let visible_active = items.iter().find_map(|item| match item {
-		StripItem::Tab(i) if rows[*i].on => Some(rows[*i].id),
+		StripItem::Tab(i) if rows[*i].on => Some(item.key(&rows)),
+		StripItem::Group(g) if g.collapsed && g.has_active => Some(item.key(&rows)),
 		_ => None,
 	});
-	let selected = active.map(|(id, _)| id) != visible_active;
+	let selected = previous != visible_active;
 	let same = live_items.len() == items.len()
 		&& live_items
 			.iter()
@@ -1373,7 +1397,16 @@ pub fn follow(app: &mut Tern) {
 		Some(Reveal::Reflow(before)) => app.ui.layout_revision(app.tabbar.tabs) != before,
 		None => false,
 	};
-	if reveal && let Some(root) = active_root(app) {
+	if reveal
+		&& let Some(root) = active_root(app).or_else(|| {
+			app.ui
+				.children(app.tabbar.tabs)
+				.iter()
+				.copied()
+				.find(|&node| {
+					app.ui.has_class(node, "collapsed") && app.ui.has_class(node, "has-active")
+				})
+		}) {
 		app.ui
 			.scroll_into_view(root, stencil_ui::ScrollBlock::Nearest);
 	}
@@ -2796,6 +2829,47 @@ mod tests {
 			view.x <= tab.x + 0.5 && tab.x + tab.w <= view.x + view.w + 0.5,
 			"the view covers the tab the fill lands on: {view:?} {tab:?}"
 		);
+	}
+
+	#[test]
+	fn collapsed_groups_reveal_the_selection_and_exclude_hidden_picks() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(640.0, 400.0, 1.0);
+		for _ in 0..12 {
+			app.session.new_tab();
+		}
+		let ids: Vec<_> = app.session.tabs.iter().map(|t| t.id).collect();
+		let last = ids.len() - 1;
+		let middle = app
+			.session
+			.create_group(&ids[1..3], "Hidden".into(), None)
+			.unwrap();
+		app.session.select_tab(0);
+		let shift = Modifiers { shift: true, ..Modifiers::default() };
+		assert!(pick(&mut app, 3, shift));
+		app.session.set_group_collapsed(middle, true);
+		assert_eq!(picked(&app), [ids[0], ids[3]]);
+		assert!(pick(&mut app, 3, shift));
+		assert_eq!(picked(&app), [ids[0], ids[3]]);
+		for &id in &[ids[0], ids[last]] {
+			let group = app
+				.session
+				.create_group(&[id], "A collapsed group".into(), None)
+				.unwrap();
+			app.session.set_group_collapsed(group, true);
+		}
+		app.render();
+		app.ui.update(1000.0);
+		follow(&mut app);
+		assert!(picked(&app).is_empty());
+		select(&mut app, last);
+		app.ui.update(2000.0);
+		follow(&mut app);
+		app.ui.update(3000.0);
+		let head = anchor(&app);
+		assert!(app.ui.has_class(head, "collapsed"));
+		assert!(app.ui.node(app.tabbar.tabs).scroll.x > 0.0);
+		assert!(active_shows(&app, head));
 	}
 
 	#[test]

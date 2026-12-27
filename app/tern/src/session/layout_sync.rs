@@ -152,8 +152,16 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 		match (theirs.tabs.iter().position(|t| t.id == tab.id), was) {
 			// Only the window changed it.
 			(Some(at), Some(was)) if same(was, &theirs.tabs[at]) => theirs.tabs[at] = tab.clone(),
-			// Both did: theirs, with the blocks the window opened in it.
+			// A remote rename or split need not undo our change of folder.
 			(Some(at), _) => {
+				let remote = &mut theirs.tabs[at];
+				if let Some(was) = was
+					&& was.space == tab.space
+					&& was.space == remote.space
+					&& was.group == remote.group
+				{
+					remote.group = tab.group;
+				}
 				for id in blocks(tab) {
 					if opened.contains(&id) {
 						place(&mut theirs.tabs[at], tab, id);
@@ -218,6 +226,47 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 			&& let Some(group) = mine.groups.iter().find(|g| g.id == gid)
 		{
 			theirs.groups.push(group.clone());
+		}
+	}
+	// Moving a folder changes only tab order. Replay that order in the
+	// surviving tabs' slots unless the other client reordered them too.
+	for space in &mine.spaces {
+		if !mine.groups.iter().any(|g| g.space == space.id) {
+			continue;
+		}
+		let shared = |tab: &SavedTab| {
+			tab.space == space.id
+				&& base
+					.tabs
+					.iter()
+					.any(|t| t.id == tab.id && t.space == space.id)
+				&& mine
+					.tabs
+					.iter()
+					.any(|t| t.id == tab.id && t.space == space.id)
+		};
+		let slots: Vec<_> = theirs
+			.tabs
+			.iter()
+			.enumerate()
+			.filter_map(|(i, tab)| shared(tab).then_some(i))
+			.collect();
+		let survives =
+			|t: &&SavedTab| t.space == space.id && slots.iter().any(|&i| theirs.tabs[i].id == t.id);
+		if base
+			.tabs
+			.iter()
+			.filter(survives)
+			.map(|t| t.id)
+			.ne(slots.iter().map(|&i| theirs.tabs[i].id))
+		{
+			continue;
+		}
+		let order: Vec<_> = mine.tabs.iter().filter(survives).map(|t| t.id).collect();
+		for (at, id) in order.into_iter().enumerate() {
+			if let Some(&from) = slots[at..].iter().find(|&&i| theirs.tabs[i].id == id) {
+				theirs.tabs.swap(slots[at], from);
+			}
 		}
 	}
 	super::tab::pack_groups(
@@ -476,6 +525,35 @@ mod tests {
 		let order: Vec<_> = merged.tabs.iter().map(|t| (t.id, t.group)).collect();
 		assert_eq!(order, [(10, Some(20)), (12, Some(20)), (11, None)]);
 		assert!(merged.groups[0].collapsed);
+	}
+
+	#[test]
+	fn a_remote_rename_keeps_local_group_membership_and_order() {
+		let base = structure(vec![(10, leaf(2)), (11, leaf(3)), (12, leaf(4))]);
+		let mut mine = base.clone();
+		mine.groups.push(crate::session::attach::SavedGroup {
+			id:        20,
+			space:     1,
+			name:      "work".into(),
+			color:     None,
+			collapsed: false,
+		});
+		mine.tabs[0].group = Some(20);
+		let mut theirs = base.clone();
+		theirs.tabs[0].name = Some("remote".into());
+		let merged = rebase(&base, &mine, theirs);
+		assert_eq!(merged.tabs[0].group, Some(20));
+		assert_eq!(merged.tabs[0].name.as_deref(), Some("remote"));
+
+		let base = mine.clone();
+		mine.tabs.rotate_left(1);
+		let mut theirs = structure(vec![(10, leaf(2)), (11, leaf(3)), (13, leaf(5)), (12, leaf(4))]);
+		theirs.groups.clone_from(&base.groups);
+		theirs.tabs[0].group = Some(20);
+		let merged = rebase(&base, &mine, theirs.clone());
+		assert_eq!(tabs(&merged), [(11, vec![3]), (12, vec![4]), (13, vec![5]), (10, vec![2])]);
+		theirs.tabs.swap(0, 1);
+		assert_eq!(tabs(&rebase(&base, &mine, theirs.clone())), tabs(&theirs));
 	}
 
 	#[test]

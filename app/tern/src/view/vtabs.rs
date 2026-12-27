@@ -661,12 +661,21 @@ fn sync(app: &mut Tern) {
 	let empty = groups
 		.is_empty()
 		.then(|| stencil_i18n::tr!("core.vtabs.no_tabs_match_value1", value1 = query));
-	let old = rows(app).find_map(|(id, node)| app.ui.has_class(node, "on").then_some(id));
+	let old = mounted(&app.ui, list)
+		.flat_map(|(_, h)| group_items(&app.ui, h))
+		.find_map(|(key, node)| {
+			(app.ui.has_class(node, "on")
+				|| (app.ui.has_class(node, "collapsed") && app.ui.has_class(node, "has-active")))
+			.then_some(key)
+		});
 	let active = groups
 		.iter()
-		.flat_map(Group::tab_rows)
-		.find(|r| r.on)
-		.map(|r| r.tab);
+		.flat_map(|g| &g.items)
+		.find_map(|item| match item {
+			VtabItem::Tab(r) if r.on => Some(item.key()),
+			VtabItem::Folder(f) if f.collapsed && f.has_active => Some(item.key()),
+			_ => None,
+		});
 	let selected = !was_vertical || old != active;
 	if was_vertical
 		&& selected
@@ -712,7 +721,10 @@ fn sync(app: &mut Tern) {
 	render(&mut app.ui, list, &heads, &groups, empty.as_deref());
 	let items = list_items(&app.ui, list);
 	let active_row = active
-		.and_then(|id| row(app, id))
+		.and_then(|key| match key {
+			ItemKey::Tab(id) => row(app, id),
+			ItemKey::Folder(id) => group_header_node(app, id),
+		})
 		.filter(|n| items.contains(n));
 	let cursor = held
 		.filter(|n| items.contains(n))
@@ -1045,8 +1057,8 @@ pub fn focus_list(app: &mut Tern) {
 	let to = app
 		.session
 		.tab()
-		.map(|t| t.id)
-		.and_then(|t| row(app, t))
+		.and_then(|t| row(app, t.id).or_else(|| group_header_node(app, t.group?)))
+		.filter(|n| items.contains(n))
 		.or_else(|| items.first().copied());
 	if let Some(to) = to {
 		stencil_kit::focus::focus(&mut app.ui, to);
@@ -1307,6 +1319,36 @@ pub(in crate::view) mod tests {
 	/// The Retry buttons the heads show.
 	fn retries(app: &Tern) -> usize {
 		app.ui.query_all(".tn-vt-host-retry").expect("parses").len()
+	}
+
+	#[test]
+	fn selecting_another_collapsed_group_reveals_its_header() {
+		let (mut app, _) = app();
+		app.ui.set_viewport(1024.0, 400.0, 1.0);
+		for _ in 0..20 {
+			app.session.new_tab();
+		}
+		let last = app.session.tabs.len() - 1;
+		for i in [0, last] {
+			let id = app.session.tabs[i].id;
+			let group = app
+				.session
+				.create_group(&[id], "Group".into(), None)
+				.unwrap();
+			app.session.set_group_collapsed(group, true);
+		}
+		app.session.select_tab(0);
+		app.render();
+		app.ui.update(1000.0);
+		app.session.select_tab(last);
+		app.render();
+		app.ui.update(2000.0);
+		let id = app.session.tabs[last].group.unwrap();
+		let head = group_header_node(&app, id).unwrap();
+		assert!(app.ui.has_class(head, "collapsed"));
+		assert!(app.ui.node(list(&app)).scroll.y > 0.0);
+		focus_list(&mut app);
+		assert_eq!(app.ui.focused(), Some(head));
 	}
 
 	#[test]
