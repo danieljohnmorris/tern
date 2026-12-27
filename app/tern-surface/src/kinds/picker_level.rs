@@ -48,31 +48,33 @@ const RUNGS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "max"];
 /// A mounted level slider.
 pub struct Level {
 	/// The root, `div.pk-level`.
-	el:      NodeId,
-	label:   NodeId,
-	track:   NodeId,
-	glow:    NodeId,
-	fill:    NodeId,
-	ticks:   NodeId,
+	el:       NodeId,
+	label:    NodeId,
+	track:    NodeId,
+	glow:     NodeId,
+	fill:     NodeId,
+	ticks:    NodeId,
 	/// The thinking ring in the chip, and what it drew.
-	ring:    NodeId,
-	glyph:   Glyph,
+	ring:     NodeId,
+	glyph:    Glyph,
 	/// The value's name in the chip, and the dim note after it (`detail`).
-	name:    NodeId,
-	note:    NodeId,
+	name:     NodeId,
+	note:     NodeId,
 	/// The steps' ids and labels, low to high.
-	steps:   Vec<(String, String)>,
+	steps:    Vec<(String, String)>,
+	/// Only a complete set of recognized effort ids uses thinking semantics.
+	thinking: bool,
 	/// The step the program set.
-	value:   usize,
+	value:    usize,
 	/// The id of the step last shown, kept across a hidden frame
 	/// (`steps` cleared) so a hide/show cycle keeps the step by id.
-	last_id: Option<String>,
+	last_id:  Option<String>,
 	/// The step shown: the program's, or the one under a drag.
-	shown:   usize,
+	shown:    usize,
 	/// A press is dragging across the steps.
-	drag:    bool,
+	drag:     bool,
 	/// Drawn but frozen (`disabled`).
-	frozen:  bool,
+	frozen:   bool,
 }
 
 /// Appends a `<tag class=class>` to `parent`.
@@ -170,6 +172,7 @@ pub fn mount(cx: &mut Cx<'_>, sheet: NodeId, before: NodeId, picker: &str) -> Le
 		name,
 		note,
 		steps: Vec::new(),
+		thinking: false,
 		value: 0,
 		last_id: None,
 		shown: 0,
@@ -242,7 +245,11 @@ impl Level {
 		}
 		// Thinking levels heat by rung (`off`/`auto` stay still) so a model
 		// that offers `auto` does not push `off` off the empty start.
-		let heat = effort::heat(id).unwrap_or_else(|| (f * HEAT).round() as usize);
+		let heat = if self.thinking {
+			effort::heat(id).expect("thinking steps have known ids")
+		} else {
+			(f * HEAT).round() as usize
+		};
 		ui.set_attr(self.el, "data-heat", heat.to_string());
 		// Unrecognized steps take the rung of their heat.
 		let rung = if effort::known(id) {
@@ -269,7 +276,7 @@ pub fn draw(ui: &mut Document, lv: &mut Level, p: Option<Props<'_>>) {
 			Some((id.to_owned(), s.str("label").unwrap_or(id).to_owned()))
 		})
 		.collect();
-	order_thinking_steps(&mut steps);
+	lv.thinking = order_thinking_steps(&mut steps);
 	// A drag picks among the steps it started on. Others (the highlight moved
 	// to another model under the held pointer) end it, so its release neither
 	// sends nor indexes a step of the old ones.
@@ -331,21 +338,23 @@ pub fn draw(ui: &mut Document, lv: &mut Level, p: Option<Props<'_>>) {
 			|doc, tick, &TickIdx(i), ()| place(doc, tick, i),
 		);
 	}
-	// A value missing from the new steps keeps the previous step by id.
-	// After thinking steps are reordered, index 0 is `off`, so falling back
-	// to 0 would silently select Off. `last_id` survives a hidden frame
-	// (`lv.steps.clear()`), so a hide/show cycle keeps the step too; with
-	// no previous step, prefer the first step that is not `off`.
+	// Missing generic values start at zero. On a thinking ladder that could
+	// silently select Off, so keep the prior id across model and visibility
+	// changes, or prefer the first non-Off step.
 	lv.value = p
 		.str("value")
 		.and_then(|v| steps.iter().position(|(id, _)| id == v))
-		.or_else(|| {
+		.unwrap_or_else(|| {
+			if !lv.thinking {
+				return 0;
+			}
 			lv.last_id
 				.as_deref()
 				.and_then(|id| steps.iter().position(|(step, _)| step == id))
-		})
-		.unwrap_or_else(|| steps.iter().position(|(id, _)| id != "off").unwrap_or(0));
-	lv.last_id = steps.get(lv.value).map(|(id, _)| id.clone());
+				.or_else(|| steps.iter().position(|(id, _)| id != "off"))
+				.unwrap_or(0)
+		});
+	lv.last_id = lv.thinking.then(|| steps[lv.value].0.clone());
 	lv.steps = steps;
 	let reason = disabled(p.get("disabled"));
 	lv.frozen = reason.is_some();
@@ -377,11 +386,12 @@ pub fn draw(ui: &mut Document, lv: &mut Level, p: Option<Props<'_>>) {
 
 /// Puts thinking-level steps on the canonical ladder: `off` first, then
 /// `auto`, then the heat rungs. Other sliders keep the program's order.
-fn order_thinking_steps(steps: &mut [(String, String)]) {
-	if !steps.iter().any(|(id, _)| effort::rank(id).is_some()) {
-		return;
+fn order_thinking_steps(steps: &mut [(String, String)]) -> bool {
+	if steps.is_empty() || !steps.iter().all(|(id, _)| effort::known(id)) {
+		return false;
 	}
-	steps.sort_by_key(|(id, _)| effort::rank(id).unwrap_or(usize::MAX));
+	steps.sort_by_key(|(id, _)| effort::rank(id));
+	true
 }
 
 #[cfg(test)]

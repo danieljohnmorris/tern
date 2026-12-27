@@ -275,7 +275,7 @@ fn a_hidden_thinking_level_keeps_its_step_by_id() {
 	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
 	assert_eq!(attr(&pane, track, "aria-valuetext").as_deref(), Some("Med"));
 
-	// Hide the level for a frame: the steps clear, the kept id must survive.
+	// Restore without Min so the kept id, not the old index, selects Medium.
 	pane.frame(
 		json!([["set", "pk", {"level": {"label": "Thinking", "steps": [], "value": "medium"}}]]),
 	);
@@ -285,7 +285,6 @@ fn a_hidden_thinking_level_keeps_its_step_by_id() {
 		"steps": [
 			{"id": "auto", "label": "Auto"},
 			{"id": "off", "label": "Off"},
-			{"id": "minimal", "label": "Min"},
 			{"id": "low", "label": "Low"},
 			{"id": "medium", "label": "Med"},
 			{"id": "high", "label": "High"}
