@@ -891,9 +891,25 @@ fn pickable(app: &Tern, tab: &crate::session::Tab) -> bool {
 		.is_some_and(|g| g.collapsed)
 }
 
+/// Reconcile the stored picks with the next sidebar projection, before
+/// its rows replace the previous filter results.
+pub(super) fn retain_visible_picks<'a>(
+	bar: &'a mut Tabbar,
+	s: &Session,
+	visible: impl Fn(u64) -> bool,
+) -> &'a [u64] {
+	bar.picked.retain(|&id| visible(id));
+	require_active_pick(s, &mut bar.picked);
+	&bar.picked
+}
+
 fn retain_picked(app: &Tern, ids: &mut Vec<u64>) {
 	ids.retain(|&id| app.session.tab_by_id(id).is_some_and(|t| pickable(app, t)));
-	if ids.len() < 2 || !app.session.tab().is_some_and(|t| ids.contains(&t.id)) {
+	require_active_pick(&app.session, ids);
+}
+
+fn require_active_pick(s: &Session, ids: &mut Vec<u64>) {
+	if ids.len() < 2 || !s.tab().is_some_and(|t| ids.contains(&t.id)) {
 		ids.clear();
 	}
 }

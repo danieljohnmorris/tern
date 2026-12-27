@@ -530,14 +530,9 @@ fn heads(s: &Session) -> Vec<Head> {
 
 /// The groups for the session and `query`, in the list's order
 /// ([`Session::listed_spaces`]): the order stays put as sessions are
-/// switched. `picked`: the tabs picked together ([`tabbar::picked`]). A
-/// plugin's `tern.chrome.tab_title` titles the rows where it gives one.
-fn groups(
-	s: &Session,
-	plugins: &crate::plugins::Window,
-	query: &str,
-	picked: &[u64],
-) -> Vec<Group> {
+/// switched. A plugin's `tern.chrome.tab_title` titles the rows where it gives
+/// one.
+fn groups(s: &Session, plugins: &crate::plugins::Window, query: &str) -> Vec<Group> {
 	let global = s.numbers_globally();
 	// The tabs of the sessions listed so far: where the next session's
 	// numbers start while they run through every session.
@@ -577,7 +572,7 @@ fn groups(
 						limits: tab.limits,
 						hits,
 						on: current && i == s.nav.active,
-						picked: picked.contains(&tab.id),
+						picked: false,
 						deck,
 						named,
 						labels: s.tab_labels(tab),
@@ -664,7 +659,21 @@ fn sync(app: &mut Tern) {
 	}
 	let input = app.vtabs.field.expect("mounted tab filter").input;
 	let query = app.ui.input_value(input).trim();
-	let mut groups = groups(&app.session, &app.plugins, query, &tabbar::picked(app));
+	let mut groups = groups(&app.session, &app.plugins, query);
+	let picks = tabbar::retain_visible_picks(&mut app.tabbar, &app.session, |id| {
+		groups
+			.iter()
+			.filter(|g| g.current && !g.folded)
+			.flat_map(Group::tab_rows)
+			.any(|r| r.tab == id)
+	});
+	if !picks.is_empty() {
+		for item in groups.iter_mut().flat_map(|g| &mut g.items) {
+			if let VtabItem::Tab(row) = item {
+				row.picked = picks.contains(&row.tab);
+			}
+		}
+	}
 	let heads = heads(&app.session);
 	let empty = groups
 		.is_empty()
@@ -1376,6 +1385,13 @@ pub(in crate::view) mod tests {
 		app.session.select_tab(0);
 		app.render();
 		set_filter(&mut app, "foo");
+		tabbar::click(&mut app, 2, stencil_ui::Modifiers { shift: true, ..Default::default() }, 1);
+		assert_eq!(tabbar::picked(&app), [ids[0], ids[2]]);
+		set_filter(&mut app, "foo two");
+		assert!(!app.ui.has_class(row(&app, ids[2]).unwrap(), "picked"));
+		set_filter(&mut app, "f");
+		assert!(tabbar::picked(&app).is_empty());
+		assert!(!tabbar::close_picked(&mut app));
 		tabbar::click(&mut app, 2, stencil_ui::Modifiers { shift: true, ..Default::default() }, 1);
 		assert_eq!(tabbar::picked(&app), [ids[0], ids[2]]);
 		set_filter(&mut app, "");
