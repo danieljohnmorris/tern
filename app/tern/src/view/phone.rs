@@ -1269,7 +1269,7 @@ fn mark(s: &crate::session::Session, leaves: &[u64]) -> Option<Mark> {
 	};
 	let alert = leaves
 		.iter()
-		.filter_map(|&p| s.inbox.latest(p))
+		.filter_map(|&p| s.inbox.mark(p))
 		.min_by_key(rank);
 	let needs = |words: &str, tone| Some(Mark { words: words.to_owned(), tone, needs: true });
 	match alert {
@@ -1750,8 +1750,7 @@ fn show_tab(app: &mut Tern, index: usize) {
 fn new_tab_in(app: &mut Tern, id: u64) {
 	close(app);
 	app.session.switch_space(id);
-	app.session.new_tab();
-	app.render();
+	Command::NewTab.run(app);
 }
 
 /// Opens the drawer, or closes it when open.

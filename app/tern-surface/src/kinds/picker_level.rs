@@ -6,7 +6,8 @@
 //! ring ([`effort`]: it fills a rung per level and catches fire at the top),
 //! a dim `detail` after it (the switcher: the highlighted model's
 //! `provider/id`). The higher the step the hotter the fill:
-//! its heat (`data-heat`, 0–5 by the value's place on the ladder) picks the
+//! its heat (`data-heat`, 0–5: thinking levels by rung, other sliders by
+//! the value's place) picks the
 //! colors and how much moves in the fill's `flux()` shader
 //! (`stencil_effects::flux`), from a still gray through drifting energy and
 //! filaments with a breathing glow to fire and sparks on the top step
@@ -31,7 +32,7 @@ use crate::{
 	kinds::{
 		chips,
 		effort::{self, Glyph},
-		picker::{disabled, keys_title, level_of},
+		picker::{disabled, level_of},
 	},
 	props::Props,
 	view::{Cx, State},
@@ -47,28 +48,34 @@ const RUNGS: [&str; 6] = ["off", "minimal", "low", "medium", "high", "max"];
 /// A mounted level slider.
 pub struct Level {
 	/// The root, `div.pk-level`.
-	el:     NodeId,
-	label:  NodeId,
-	track:  NodeId,
-	glow:   NodeId,
-	fill:   NodeId,
-	ticks:  NodeId,
+	el:      NodeId,
+	label:   NodeId,
+	track:   NodeId,
+	glow:    NodeId,
+	fill:    NodeId,
+	ticks:   NodeId,
 	/// The thinking ring in the chip, and what it drew.
-	ring:   NodeId,
-	glyph:  Glyph,
+	ring:    NodeId,
+	glyph:   Glyph,
 	/// The value's name in the chip, and the dim note after it (`detail`).
-	name:   NodeId,
-	note:   NodeId,
-	/// The steps' ids and labels, low to high.
-	steps:  Vec<(String, String)>,
+	name:    NodeId,
+	note:    NodeId,
+	/// Keep wire order so a replacement during a drag is detectable.
+	steps:   Vec<(String, String)>,
+	/// Display index to source index for a thinking ladder; empty for a plain
+	/// slider.
+	order:   Vec<usize>,
 	/// The step the program set.
-	value:  usize,
+	value:   usize,
+	/// The id of the step last shown, kept across a hidden frame
+	/// (`steps` cleared) so a hide/show cycle keeps the step by id.
+	last_id: Option<String>,
 	/// The step shown: the program's, or the one under a drag.
-	shown:  usize,
+	shown:   usize,
 	/// A press is dragging across the steps.
-	drag:   bool,
+	drag:    bool,
 	/// Drawn but frozen (`disabled`).
-	frozen: bool,
+	frozen:  bool,
 }
 
 /// Appends a `<tag class=class>` to `parent`.
@@ -143,7 +150,14 @@ pub fn mount(cx: &mut Cx<'_>, sheet: NodeId, before: NodeId, picker: &str) -> Le
 				lv.show(ui, lv.value);
 				return;
 			}
-			let step = lv.steps[lv.shown].0.clone();
+			// The steps are the program's: never trust the index to fit them.
+			let Some(step) = lv
+				.steps
+				.get(lv.source_index(lv.shown))
+				.map(|(id, _)| id.clone())
+			else {
+				return;
+			};
 			st.event(json!({ "ev": "action", "id": id, "act": "level", "value": step }));
 			st.dirty = true;
 		});
@@ -163,7 +177,9 @@ pub fn mount(cx: &mut Cx<'_>, sheet: NodeId, before: NodeId, picker: &str) -> Le
 		name,
 		note,
 		steps: Vec::new(),
+		order: Vec::new(),
 		value: 0,
+		last_id: None,
 		shown: 0,
 		drag: false,
 		frozen: false,
@@ -171,9 +187,27 @@ pub fn mount(cx: &mut Cx<'_>, sheet: NodeId, before: NodeId, picker: &str) -> Le
 }
 
 impl Level {
+	/// Whether the slider shows: it hides without steps.
+	pub const fn shown(&self) -> bool {
+		!self.steps.is_empty()
+	}
+
+	/// The row's height from the last layout, 0 while it hides.
+	pub fn height(&self, ui: &Document) -> f32 {
+		if self.shown() {
+			ui.box_size(self.el).h
+		} else {
+			0.0
+		}
+	}
+
 	/// The last step's index (0 for one step).
 	const fn last(&self) -> usize {
 		self.steps.len().saturating_sub(1)
+	}
+
+	fn source_index(&self, at: usize) -> usize {
+		self.order.get(at).copied().unwrap_or(at)
 	}
 
 	/// The step under pointer event `ev` along the track.
@@ -210,7 +244,7 @@ impl Level {
 		ui.style(self.glow).set(P::Width, Length::Percent(pct));
 		let (id, name) = self
 			.steps
-			.get(at)
+			.get(self.source_index(at))
 			.map_or(("", ""), |(id, l)| (id.as_str(), l.as_str()));
 		if ui.text_content(self.name) != name {
 			ui.set_text(self.name, name);
@@ -218,7 +252,13 @@ impl Level {
 		for (i, &t) in ui.children(self.ticks).to_vec().iter().enumerate() {
 			ui.toggle_class(t, "lit", i < at);
 		}
-		let heat = (f * HEAT).round() as usize;
+		// Thinking levels heat by rung (`off`/`auto` stay still) so a model
+		// that offers `auto` does not push `off` off the empty start.
+		let heat = if self.order.is_empty() {
+			(f * HEAT).round() as usize
+		} else {
+			effort::heat(id).expect("thinking steps have known ids")
+		};
 		ui.set_attr(self.el, "data-heat", heat.to_string());
 		// Unrecognized steps take the rung of their heat.
 		let rung = if effort::known(id) {
@@ -245,6 +285,20 @@ pub fn draw(ui: &mut Document, lv: &mut Level, p: Option<Props<'_>>) {
 			Some((id.to_owned(), s.str("label").unwrap_or(id).to_owned()))
 		})
 		.collect();
+	let thinking = p.is_some_and(|p| {
+		p.str("icon") == Some("brain")
+			|| p
+				.str("label")
+				.is_some_and(|l| l.eq_ignore_ascii_case("thinking"))
+	}) && steps.iter().all(|(id, _)| effort::known(id));
+	// A drag picks among the steps it started on. Others (the highlight moved
+	// to another model under the held pointer) end it, so its release neither
+	// sends nor indexes a step of the old ones.
+	if lv.drag && (steps != lv.steps || thinking == lv.order.is_empty()) {
+		lv.drag = false;
+		ui.remove_class(lv.el, "drag");
+		ui.release_pointer_capture();
+	}
 	let Some(p) = p.filter(|_| !steps.is_empty()) else {
 		lv.steps.clear();
 		ui.add_class(lv.el, "sf-hidden");
@@ -298,27 +352,48 @@ pub fn draw(ui: &mut Document, lv: &mut Level, p: Option<Props<'_>>) {
 			|doc, tick, &TickIdx(i), ()| place(doc, tick, i),
 		);
 	}
-	lv.value = p
-		.str("value")
-		.and_then(|v| steps.iter().position(|(id, _)| id == v))
-		.unwrap_or(0);
+	// Missing generic values start at zero. On a thinking ladder that could
+	// silently select Off, so keep the prior id across model and visibility
+	// changes, or prefer the first non-Off step.
 	lv.steps = steps;
+	lv.order.clear();
+	if thinking {
+		lv.order.extend(0..lv.steps.len());
+		lv.order.sort_by_key(|&i| effort::rank(&lv.steps[i].0));
+	}
+	let find = |id: &str| (0..lv.steps.len()).find(|&i| lv.steps[lv.source_index(i)].0 == id);
+	lv.value = p.str("value").and_then(find).unwrap_or_else(|| {
+		if !thinking {
+			return 0;
+		}
+		lv.last_id
+			.as_deref()
+			.and_then(find)
+			.or_else(|| lv.order.iter().position(|&i| lv.steps[i].0 != "off"))
+			.unwrap_or(0)
+	});
+	lv.last_id = thinking.then(|| lv.steps[lv.order[lv.value]].0.clone());
 	let reason = disabled(p.get("disabled"));
 	lv.frozen = reason.is_some();
 	ui.toggle_class(lv.el, "dis", lv.frozen);
 	ui.set_attr(lv.track, "aria-disabled", if lv.frozen { "true" } else { "false" });
-	let keys: Vec<String> = p
-		.arr("keys")
-		.iter()
-		.filter_map(Value::as_str)
-		.map(str::to_owned)
-		.collect();
-	// The tooltip: why it is frozen, else the keys that step it.
+	// The two directions are alternatives, not a chord (←→, not ←+→).
 	let title = match reason {
 		Some(r) if !r.is_empty() => r,
 		Some(_) => format!("{label} is unavailable"),
-		None if keys.is_empty() => label.to_owned(),
-		None => format!("{label}  {}", keys_title(&keys)),
+		None => {
+			let keys: String = p
+				.arr("keys")
+				.iter()
+				.filter_map(Value::as_str)
+				.map(stencil_kit::keycap)
+				.collect();
+			if keys.is_empty() {
+				label.to_owned()
+			} else {
+				format!("{label}  {keys}")
+			}
+		},
 	};
 	ui.set_attr(lv.track, "title", title);
 	if !lv.drag {

@@ -37,7 +37,8 @@ use super::{
 #[cfg(target_os = "linux")]
 use crate::linux::web::gtk;
 use crate::{
-	PointerButton, WebInspector, WebNav, WebProxy, WebStore, WebViewSnapshot, webdrive::fnv,
+	ClipboardData, PointerButton, WebInspector, WebNav, WebProxy, WebStore, WebViewSnapshot,
+	webdrive::fnv,
 };
 
 /// A page's frame, handed to the presenter while the engine's callback
@@ -196,7 +197,8 @@ pub enum Input {
 		pressed: bool,
 		/// Buttons held after this change.
 		buttons: Buttons,
-		/// Click count of a press (1, 2, 3, …).
+		/// Click count of a press (1, 2, 3, …). Zero on capture loss: the
+		/// release is off the page, not at the pointer's actual position.
 		clicks:  u32,
 		/// Modifiers held.
 		held:    Held,
@@ -635,6 +637,28 @@ impl Engine {
 		}
 	}
 
+	/// Installs the host callback receiving local WPE Platform clipboard writes
+	/// (no-op on backends that do not bridge writes directly).
+	pub fn set_clipboard_write(&self, write: impl Fn(&ClipboardData) + 'static) {
+		match self {
+			Self::Wpe(engine) => engine.set_clipboard_write(write),
+			#[cfg(target_os = "linux")]
+			Self::Gtk(_) => {
+				let _ = write;
+			},
+		}
+	}
+
+	/// Whether local clipboard writes are bridged directly to the host
+	/// clipboard.
+	pub fn bridges_clipboard_writes(&self) -> bool {
+		match self {
+			Self::Wpe(engine) => engine.bridges_clipboard_writes(),
+			#[cfg(target_os = "linux")]
+			Self::Gtk(_) => false,
+		}
+	}
+
 	/// A page keeping its data in `store` and loading through `proxy` when
 	/// given, reporting through `report` and handing frames to `sink`.
 	pub fn page(
@@ -958,6 +982,18 @@ impl Page {
 	/// Shows (`true`: it renders) or hides the page.
 	pub fn set_visible(&self, visible: bool) {
 		each!(self, page => page.set_visible(visible));
+	}
+
+	/// Offstage automation keeps rendering without playing sound.
+	#[cfg(not(windows))]
+	pub fn set_muted(&self, muted: bool) {
+		match self {
+			Self::Wpe(page) => page.view().set_muted(muted),
+			#[cfg(target_os = "macos")]
+			Self::Agent(page) => page.set_muted(muted),
+			#[cfg(target_os = "linux")]
+			Self::Gtk(page) => page.view().set_muted(muted),
+		}
 	}
 
 	/// Gives the page keyboard focus (`true`) or takes it away.

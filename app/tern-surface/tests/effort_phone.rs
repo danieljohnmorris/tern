@@ -75,6 +75,34 @@ fn a_model_sheet_stop_sets_the_level_through_the_effort_chip() {
 }
 
 #[test]
+fn a_model_sheet_with_a_level_of_no_steps_draws_no_stops() {
+	// The program has its own levels, none for this model: the composer chip's
+	// stops would set a level the program does not take.
+	let mut pane = Pane::phone_composer();
+	pane.frame(json!([["add", "models", "layer", null, {"id": "models", "k": "picker", "p": {
+		"noun": "models", "size": "md", "state": "ready",
+		"items": [{"id": "a", "label": "a"}, {"id": "b", "label": "b"}], "order": ["a", "b"],
+		"selected": "a", "level": {"label": "Thinking", "value": "low",
+			"steps": [{"id": "low", "label": "low"}, {"id": "high", "label": "high"}]}
+	}}]]));
+	pane.sync();
+	pane.sync();
+	let stops = |pane: &Pane| {
+		let sheet = pane.el("models").expect("the picker");
+		pane.app.ui.has_class(sheet, "ph-think")
+	};
+	assert!(!stops(&pane), "the slider stands in for the stops");
+	pane.frame(json!([["set", "models", {"selected": "b", "level": {"steps": []}}]]));
+	pane.sync();
+	pane.sync();
+	assert!(!stops(&pane), "no levels, no stops");
+	pane.frame(json!([["set", "models", {"level": null}]]));
+	pane.sync();
+	pane.sync();
+	assert!(stops(&pane), "without a level of its own the sheet has the chip's");
+}
+
+#[test]
 fn a_programs_models_picker_keeps_its_primary_action_on_a_phone() {
 	let mut pane = Pane::new();
 	pane.phone = true;
@@ -164,6 +192,51 @@ fn persistent_follows_the_live_choices_and_is_not_a_meter_rung() {
 			.as_deref(),
 		Some("4")
 	);
+}
+
+#[test]
+fn phone_thinking_stops_put_off_before_auto() {
+	let mut pane = Pane::phone_composer();
+	pane.frame(json!([["set", "fx/g", {"level":"off", "levels":["auto","off","minimal","high"]}]]));
+	pane.sync();
+	pane.frame(json!([["add", "models", "layer", null, {"id": "models", "k": "picker", "p": {
+		"title": "Models", "noun": "models", "size": "lg", "layout": "rows", "state": "ready",
+		"items": [{"id": "demo/demo", "label": "demo/demo"}], "order": ["demo/demo"],
+		"selected": "demo/demo", "current": ["demo/demo"],
+		"actions": [{"id": "close", "label": "Close", "keys": ["esc"], "end": true}]
+	}}]]));
+	pane.sync();
+	pane.sync();
+	let ui = &mut pane.app.ui;
+	let ids: Vec<_> = ui.nodes.iter().map(|(id, _)| id).collect();
+	let mut stops = Vec::new();
+	for id in ids {
+		if !(ui.is_attached(id) && ui.has_class(id, "pk-stop") && !ui.has_class(id, "sf-hidden")) {
+			continue;
+		}
+		let Some(v) = ui
+			.attr(id, "data-v")
+			.and_then(|a| a.text())
+			.map(|v| v.into_owned())
+		else {
+			continue;
+		};
+		stops.push((ui.rect(id).raw().x, v));
+	}
+	stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+	let order: Vec<_> = stops.into_iter().map(|(_, v)| v).collect();
+	assert_eq!(order, ["off", "auto", "minimal", "high"]);
+	let glyph = pane.el("fx/g").unwrap();
+	assert_eq!(
+		pane
+			.app
+			.ui
+			.attr(glyph, "data-level")
+			.and_then(|v| v.text())
+			.as_deref(),
+		Some("off")
+	);
+	assert!(!pane.app.ui.has_class(glyph, "unknown"));
 }
 
 #[test]

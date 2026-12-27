@@ -4,7 +4,7 @@ use std::{
 	any::{Any, TypeId},
 	borrow::Cow,
 	cell::{Cell, RefCell},
-	collections::VecDeque,
+	collections::{VecDeque, hash_map::Entry},
 	ops::{Index, IndexMut},
 	rc::Rc,
 };
@@ -1093,6 +1093,7 @@ pub enum FragmentUse {
 	Mask,
 	Filter,
 	Backdrop,
+	Background,
 }
 
 /// References reached by one evaluation, including missing targets. Query
@@ -1495,6 +1496,11 @@ impl Document {
 				urls.replace(node, scope, SmallVec::new());
 			}
 		}
+		if old.get(P::BackgroundImage) != new.get(P::BackgroundImage)
+			|| old.get(P::BackgroundClip) != new.get(P::BackgroundClip)
+		{
+			urls.replace(node, FragmentUse::Background, SmallVec::new());
+		}
 		// A root SVG's local clip and mask are part of its content
 		// recording, not its native box's compositor.
 		if self.nodes[node].tag() == Some(Tag::Svg)
@@ -1844,7 +1850,8 @@ impl Document {
 	/// Inserts `child` into `parent` before `before` (or last when `None`),
 	/// detaching it first. A removed `child` inserts nothing; under a removed
 	/// `parent`, `child` is removed with it (a removed tree takes nothing
-	/// back, so rendering into one leaves nothing behind).
+	/// back, so rendering into one leaves nothing behind). A `child` that is
+	/// or contains `parent` stays where it is.
 	///
 	/// `before` addresses its whole projected group
 	/// ([`Self::set_projected_item_prefix`]): a sibling inserted before a
@@ -1879,7 +1886,6 @@ impl Document {
 	/// group too: the prefix reconciler's placement
 	/// ([`Self::set_projected_item_prefix`]).
 	pub(crate) fn insert_child(&mut self, parent: NodeId, child: NodeId, before: Option<NodeId>) {
-		debug_assert!(parent != child, "a node cannot contain itself");
 		if !self.contains(child) {
 			return;
 		}
@@ -1887,11 +1893,18 @@ impl Document {
 			self.remove(child);
 			return;
 		}
-		if before == Some(child) && self.parent(child) == Some(parent) {
+		let node = &self.nodes[child];
+		let reorder = node.parent == Some(parent);
+		if parent == child
+			|| !reorder && !node.children.is_empty() && self.ancestors(parent).any(|n| n == child)
+		{
+			return;
+		}
+		if before == Some(child) && reorder {
 			return;
 		}
 		// Sibling reorders keep a projected prefix attached to its owner.
-		let prefix = if !self.item_prefixes.is_empty() && self.parent(child) == Some(parent) {
+		let prefix = if !self.item_prefixes.is_empty() && reorder {
 			self.item_prefixes.remove(&child)
 		} else {
 			None
@@ -2638,17 +2651,20 @@ impl Document {
 		true
 	}
 
-	/// Drop pending pixels now. An uploaded image may be sampled anywhere,
-	/// not just under its owner: the next scene releases it and the renderer's
-	/// image epoch invalidates exactly the recordings that sampled it.
+	/// Forgets an image the renderer never took now, not at the next scene: a
+	/// page can replace its frame any number of times before the document
+	/// paints again. An uploaded image may be sampled anywhere, not just under
+	/// its owner: the next scene releases it and the renderer's image epoch
+	/// invalidates exactly the recordings that sampled it.
 	fn retire_image(&mut self, key: ImageKey) -> Option<NodeId> {
-		let entry = self.images.get_mut(&key)?;
-		self.paint.dirty |= entry.uploaded.is_some();
-		entry.pending = None;
-		#[cfg(target_os = "macos")]
-		{
-			entry.external = None;
+		let Entry::Occupied(mut entry) = self.images.entry(key) else {
+			return None;
+		};
+		if entry.get().uploaded.is_none() {
+			return entry.remove().owner;
 		}
+		self.paint.dirty = true;
+		let entry = entry.get_mut();
 		entry.size = [0, 0];
 		entry.owner.take()
 	}
@@ -2695,6 +2711,15 @@ impl Document {
 		style::child_marked(&mut self.nodes, id);
 		let parent = self.nodes[id].parent;
 		self.mark_descendant(parent);
+	}
+
+	/// Has the style walk come by `id`, which the walk itself found to
+	/// re-match ([`style::reach_subjects`]).
+	pub(crate) fn mark_below(&mut self, id: NodeId) {
+		if let Some(parent) = self.nodes[id].parent {
+			style::child_dirty(&mut self.nodes, parent, id);
+			self.mark_descendant(Some(parent));
+		}
 	}
 
 	/// [`Self::mark_style`] for `child` just inserted at `index` of
@@ -3238,6 +3263,34 @@ mod tests {
 			assert_eq!(doc.text_content(gone), "");
 			assert_eq!(doc.node(gone).tag(), None);
 		}
+	}
+
+	/// A node put into itself or into its own subtree would make a cycle that
+	/// no walk leaves.
+	#[test]
+	fn a_node_never_moves_into_its_own_subtree() {
+		let mut doc = Document::new();
+		let [a, b, c] = [(); 3].map(|()| doc.create(Tag::Div));
+		doc.append(doc.body(), a);
+		doc.append(a, b);
+		doc.append(b, c);
+		doc.append_text(c, "text");
+		let version = |doc: &Document| [a, b, c].map(|n| (doc.parent(n), doc.children(n).to_vec()));
+		let before = version(&doc);
+		for (parent, child) in [(a, a), (b, a), (c, a), (c, b), (c, c)] {
+			doc.append(parent, child);
+			assert_eq!(version(&doc), before);
+			doc.insert_before(parent, child, doc.children(parent).first().copied());
+			assert_eq!(version(&doc), before);
+		}
+		assert_eq!(doc.children(doc.body()), [a]);
+		assert!(doc.is_attached(c));
+		assert_eq!(doc.text_content(a), "text");
+
+		// The other way round is a plain move.
+		doc.append(a, c);
+		assert_eq!(doc.children(a), [b, c]);
+		assert_eq!(doc.parent(c), Some(a));
 	}
 
 	/// Changes through a removed id change nothing: no live node moves or

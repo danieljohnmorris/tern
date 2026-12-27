@@ -44,8 +44,12 @@ use stencil_window::{
 };
 
 use super::{
-	Tern, commands::Command, menus, palette, peek, services::Capability, stage, tabbar,
-	windows::Quit,
+	Tern,
+	commands::Command,
+	menus, palette, peek,
+	services::Capability,
+	stage, tabbar,
+	windows::{Quit, quit::Turn},
 };
 use crate::{
 	session::{attach::MIN_WINDOW, hosts},
@@ -128,6 +132,9 @@ pub fn options() -> WindowOptions {
 		// Tern's own window controls unless the settings pick the system's
 		// title bar ([`super::csd`]).
 		chrome: Chrome::Client,
+		// Set Wayland's opening size and state before its first commit.
+		#[cfg(target_os = "linux")]
+		visible: false,
 		// Avoid the macOS input-source popup implicated in keyboard freezes.
 		#[cfg(target_os = "macos")]
 		text_accessories: false,
@@ -161,22 +168,36 @@ fn draggable(frame: Rect, displays: &[Display]) -> bool {
 	})
 }
 
+/// Whether the window server has already been asked to show the window.
+#[cfg(native)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reopen {
+	BeforeShow,
+	Shown,
+}
+
 /// Sizes and places window `app` as the saved structure kept it, once
 /// ([`Session::take_open_place`](crate::session::Session::take_open_place)):
 /// a restart or relaunch reopens it on the display it was on, where that
 /// display still shows it ([`draggable`]), maximized again when it was;
 /// else it stays where the system opened it.
 #[cfg(native)]
-fn reopen(app: &mut Tern, host: &mut Host) {
+fn reopen(app: &mut Tern, host: &mut Host, when: Reopen) {
 	let place = app.session.take_open_place();
-	if let Some(size) = place.size {
+	#[cfg(target_os = "linux")]
+	let positioned = host.can_position_window();
+	#[cfg(not(target_os = "linux"))]
+	let positioned = true;
+	// Wayland cannot reposition a floating toplevel. If the welcome came
+	// after opening, keep the size the compositor placed rather than
+	// growing it past the screen at that origin.
+	if (positioned || when == Reopen::BeforeShow)
+		&& let Some(size) = place.size
+	{
 		host.set_content_size(size.as_size());
 	}
-	// A Wayland toplevel has no global position. Older builds saved its
-	// local origin, which can even fail the work-area check on a monitor
-	// with a top panel. Maximizing doesn't require a position.
 	#[cfg(target_os = "linux")]
-	if !host.can_position_window() {
+	if !positioned {
 		if place.zoomed {
 			host.maximize();
 		}
@@ -1507,8 +1528,13 @@ impl Doc for Tern {
 			super::quick::sync(self, host);
 		} else {
 			super::csd::request(self, host);
-			// Before it shows, after the window controls that set its frame.
-			reopen(self, host);
+			#[cfg(target_os = "linux")]
+			if !host.can_position_window() && self.session.poll_attach() {
+				self.render();
+			}
+			reopen(self, host, Reopen::BeforeShow);
+			#[cfg(target_os = "linux")]
+			host.window().show(false);
 		}
 		if let Some(lines) = self.session.enable_control_routes() {
 			stencil_harness::control::add_source(crate::daemon::ctl::PANE.name, lines);
@@ -1533,13 +1559,7 @@ impl Doc for Tern {
 		// in `services::install`.
 		#[cfg(desktop)]
 		{
-			super::account::attach(self, bus.waker(Capability::Account));
-			super::update::start(self, bus.waker(Capability::Update));
-			if let Some(access) = super::account::access(self) {
-				crate::report::start(access.clone());
-				crate::crash::start(access);
-			}
-			super::managed::start(self, &bus.waker(Capability::Managed));
+			super::windows::carry(self);
 			super::cloud::attach(self, bus.waker(Capability::Cloud));
 		}
 		super::carly::set_wake(self, bus.waker(Capability::Carly));
@@ -1682,6 +1702,10 @@ impl Doc for Tern {
 		if matches!(event, Event::CloseRequested) {
 			return super::guard::window_requested(self);
 		}
+		if matches!(event, Event::QuitRequested) {
+			super::windows::quit::requested(self);
+			return true;
+		}
 		false
 	}
 
@@ -1817,6 +1841,8 @@ impl Doc for Tern {
 		super::inbox::sync_sight(self);
 		super::canvas::tick(self);
 		super::annotate::follow(self);
+		#[cfg(desktop)]
+		super::background::tick(self);
 		// An occlusion change is an app-frame cause even if no DOM changed.
 		super::procs::tick(self);
 		#[cfg(native)]
@@ -2041,8 +2067,9 @@ impl HasSystem for Tern {
 			return;
 		};
 		let title = match call {
-			// A blocked background notification shouldn't become an in-app alert.
-			Call::Notify(_) => return,
+			// A blocked background notification shouldn't become an in-app alert,
+			// nor a sound on a computer without audio output.
+			Call::Notify(_) | Call::PlaySound(_) => return,
 			Call::OpenPath(_) => stencil_i18n::tr!("core.window.could_not_open_the_file"),
 			Call::OpenUrl(_) => stencil_i18n::tr!("core.window.could_not_open_the_link"),
 			Call::RegisterShortcut(_) => {
@@ -2163,14 +2190,12 @@ impl Tern {
 				self.lights = Some(lights);
 				host.set_titlebar_height(lights);
 			}
-			// The window opens at the size and place the saved structure kept
-			// (one that came after it showed), and the structure keeps its size
-			// for the next launch (a browser tab's page size is no window's);
-			// its place as it quits ([`keep_place`]). The quick terminal places
-			// itself ([`super::quick::sync`]).
+			// Apply a late welcome where the server can place the window.
+			// Keep its size for the next launch and its full place as it
+			// quits ([`keep_place`]). The quick terminal places itself.
 			#[cfg(native)]
 			if !self.is_quick() {
-				reopen(self, host);
+				reopen(self, host, Reopen::Shown);
 				let size = host.size();
 				if self.session.set_window_place(DSize::from(size), None, None) {
 					self.session.publish();
@@ -2196,9 +2221,16 @@ impl Tern {
 			// The pointer lock of a grab, the full screen of a screen block.
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			super::screen::host_sync(self, host);
+			let turn = super::windows::quit::turn(self);
+			#[cfg(target_os = "macos")]
+			if turn == Turn::Declined {
+				host.cancel_quit();
+			}
 			// A click on an agent's notification brings this window, the one
-			// holding its pane, in front of Tern's others.
-			let raise = super::notices::take_raise(self);
+			// holding its pane, in front of Tern's others, as its question
+			// about quitting does.
+			let raise =
+				super::notices::take_raise(self) | (turn == Turn::Asks && !self.ui.window_focused());
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			if raise && self.is_quick() {
 				super::quick::reveal(self);
@@ -2210,9 +2242,7 @@ impl Tern {
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			super::clawdi::sync(self, host);
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-			if super::quick::sync(self, host) {
-				return;
-			}
+			super::quick::sync(self, host);
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			if !self.is_quick() && super::csd::apply(self, host) {
 				return;
@@ -2659,6 +2689,73 @@ mod tests {
 		paste(&mut app, super::super::Paste::Pane, &hi);
 		until(&mut app, "the text pasted", |t| {
 			t.screen().scrollback_text().contains("^[[200~hi^[[201~")
+		});
+	}
+
+	#[test]
+	fn an_unshown_paste_confirmation_still_lets_you_decide() {
+		use stencil_window::system::{DialogResult, answer_dialog};
+
+		let mut app = showing_pastes();
+		let pane = app.session.focus_id().expect("the terminal pane");
+		let set_mode = |app: &mut Tern, sequence: &[u8]| {
+			app.session
+				.pane_mut(pane)
+				.and_then(|p| p.term.as_mut())
+				.expect("a terminal")
+				.screen_mut()
+				.feed(sequence);
+		};
+		set_mode(&mut app, b"\x1b[?2004l");
+		app.ui.set_viewport(390.0, 844.0, 2.0);
+		app.render();
+
+		let paste_text = |app: &mut Tern, text: &str| {
+			let clipboard = ClipboardData { text: Some(text.to_owned()), ..ClipboardData::default() };
+			paste(app, super::super::Paste::Pane, &clipboard);
+		};
+		let lines = "one\ntwo\nthree\nfour";
+		let answer = |app: &mut Tern, label: &str| {
+			paste_text(app, lines);
+			let [id] = app.system.dialogs().collect::<Vec<_>>()[..] else {
+				panic!("one multi-line paste confirmation");
+			};
+			answer_dialog(app, id, DialogResult::Unshown);
+			app.render();
+			let button = app
+				.ui
+				.query_all(".mdl-layer.alert:not([inert]) button")
+				.expect("a selector")
+				.into_iter()
+				.find(|&node| app.ui.text_content(node) == label)
+				.unwrap_or_else(|| panic!("confirmation offers {label}"));
+			app.ui.click(button);
+			app.drain_deferred();
+		};
+
+		answer(&mut app, &stencil_i18n::tr!("stage.ask.cancel"));
+		paste_text(&mut app, "single");
+		assert_eq!(app.system.dialogs().count(), 0, "single-line paste needs no answer");
+		until(&mut app, "single-line paste after Cancel", |t| {
+			let output = t.screen().scrollback_text();
+			assert!(!output.contains("one"), "Cancel sent clipboard text: {output}");
+			output.contains("single")
+		});
+
+		for (label, expected) in [
+			(stencil_i18n::tr!("stage.ask.paste_anyway"), "one^Mtwo^Mthree^Mfour"),
+			(stencil_i18n::tr!("stage.ask.sanitize_and_paste"), "one^[Etwo^[Ethree^[Efour"),
+		] {
+			answer(&mut app, &label);
+			until(&mut app, expected, |t| t.screen().scrollback_text().contains(expected));
+		}
+
+		set_mode(&mut app, b"\x1b[?2004h");
+		paste_text(&mut app, lines);
+		assert_eq!(app.system.dialogs().count(), 0, "bracketed lines need no answer");
+		until(&mut app, "bracketed paste sends the original lines", |t| {
+			let output = t.screen().scrollback_text();
+			output.contains("^[[200~one") && output.contains("four^[[201~")
 		});
 	}
 

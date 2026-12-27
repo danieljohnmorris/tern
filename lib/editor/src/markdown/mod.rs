@@ -276,6 +276,9 @@ pub struct MarkdownEditor {
 	preedit_el:  Option<NodeId>,
 	/// The scroller's size, as last laid out while shown.
 	size:        Size,
+	/// The text's [`stencil_ui::Document::layout_revision`] at the last
+	/// [`Self::fit`].
+	laid:        u64,
 	/// Tree position and desired viewport y (None centers the caret).
 	placement:   Option<(usize, Option<f32>)>,
 	/// The overlay needs recomputing at the next [`Self::fit`].
@@ -294,6 +297,8 @@ pub struct MarkdownEditor {
 	summary:     String,
 	/// What the summary was made for: (selection, version).
 	summary_of:  Option<(TreeSelection, u64)>,
+	/// The selection head's source offset, as of the summary ([`Self::head`]).
+	head:        usize,
 	/// The chrome's state (menus, popovers, handle).
 	chrome:      chrome::Chrome,
 	/// The accessibility text window last published.
@@ -404,6 +409,7 @@ impl MarkdownEditor {
 			travel_head: None,
 			preedit_el: None,
 			size: Size::new(0.0, 0.0),
+			laid: 0,
 			placement: None,
 			dirty: true,
 			marks_due: false,
@@ -412,6 +418,7 @@ impl MarkdownEditor {
 			git: stencil_code::git::Changes::default(),
 			summary: String::new(),
 			summary_of: None,
+			head: 0,
 			chrome: chrome::Chrome::default(),
 			a11y: a11y::Window::default(),
 			a11y_of: None,
@@ -979,6 +986,13 @@ impl MarkdownEditor {
 		&self.summary
 	}
 
+	/// The source offset of the selection's head. Kept with the summary, so
+	/// it is free to read every frame; [`Self::selection`] parses the blocks
+	/// around its ends.
+	pub(crate) const fn head(&self) -> usize {
+		self.head
+	}
+
 	/// Remakes the summary when the selection or the document changed
 	/// since it was made.
 	fn note_summary(&mut self, doc: &Document) {
@@ -988,6 +1002,7 @@ impl MarkdownEditor {
 		}
 		self.summary_of = Some(of);
 		let offsets = self.editor.selection_offsets();
+		self.head = offsets.1;
 		let state = self.editor.state();
 		let sel = state.selection;
 		if let Some(range) = blocks::block_selection(&state.doc, sel)
@@ -1198,6 +1213,13 @@ impl MarkdownEditor {
 			self.dirty = true;
 		}
 		self.place(ui);
+		// Text that moves with no edit (an image landing) takes the overlay
+		// with it.
+		let laid = ui.layout_revision(self.editor.root());
+		if self.laid != laid {
+			self.laid = laid;
+			self.dirty = true;
+		}
 		chrome::slash::follow(self, ui);
 		chrome::wiki::follow(self, ui);
 		self.schedule_a11y(ui, doc, ui.now);

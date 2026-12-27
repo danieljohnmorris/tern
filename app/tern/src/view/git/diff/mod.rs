@@ -37,7 +37,6 @@ mod head;
 mod history;
 pub mod media;
 mod minimap;
-mod model;
 mod phone;
 pub mod rendered;
 mod sheets;
@@ -50,15 +49,15 @@ use stencil_git::{
 };
 use stencil_i18n::tr;
 use stencil_math::Vec2;
-use stencil_ui::{Document, EventKind, NodeId, ScrollBehavior, ScrollPhase, ui};
+use stencil_ui::{Document, EventKind, Key, Modifiers, NodeId, ScrollBehavior, ScrollPhase, ui};
 
 pub use self::{
 	body::{
 		Land, Step, cursor_hunk, decided, expand_context, land, landing, move_cursor,
 		toggle_all_context,
 	},
-	comments::comment,
-	head::{cycle_whitespace, hunk, step_file, toggle_wrap},
+	comments::{comment, target},
+	head::{cycle_whitespace, hunk, step_file},
 	sheets::{files_sheet, view_sheet},
 	snippet::DiffSnippet,
 };
@@ -66,7 +65,7 @@ use super::editor;
 use crate::{
 	session::hosts,
 	settings::Settings,
-	view::{Tern, file::FileRef},
+	view::{Tern, diff, file::FileRef},
 };
 
 /// Long-lived renderer endpoints: the surface, scroll viewport, virtual
@@ -203,10 +202,16 @@ pub fn mount(app: &mut Tern, id: u64) {
 		// The minimap and phone pin patch themselves.
 		crate::view::defer_tracked(doc, move |app| body::scrolled(app, id));
 	});
-	ui.on(scroll, EventKind::Wheel, move |doc, ev| body::wheel(doc, space, ev));
+	ui.on(scroll, EventKind::Wheel, move |doc, ev| diff::rows::wheel(doc, space, ev));
 	ui.on(scroll, EventKind::PointerDown, move |doc, ev| body::press(doc, id, ev));
 	ui.on(scroll, EventKind::PointerMove, move |doc, ev| body::drag(doc, id, ev));
 	ui.on(scroll, EventKind::PointerUp, move |doc, ev| body::release(doc, id, ev));
+	ui.on(scroll, EventKind::KeyDown, move |doc, ev| {
+		// A focused button among the rows takes its own Enter.
+		if ev.target == ev.current && ev.key == Some(Key::Enter) && ev.mods == Modifiers::default() {
+			crate::view::defer(doc, move |app| body::enter(app, id));
+		}
+	});
 	ui.on(mini, EventKind::PointerDown, move |doc, ev| minimap::press(doc, id, mini, ev));
 	ui.on(mini, EventKind::PointerMove, move |doc, ev| minimap::drag(doc, id, mini, ev));
 	ui.on(mini, EventKind::PointerUp, move |doc, _| minimap::release(doc, id, mini));
@@ -268,28 +273,6 @@ pub fn mount(app: &mut Tern, id: u64) {
 		crate::view::defer(doc, move |app| pinch(app, id, scale, phase, y));
 	});
 	minimap::install(app, id);
-}
-
-/// Whether diffs wrap long lines: on the phone its own setting (on by
-/// default), else the desktop's.
-pub const fn wraps(app: &Tern) -> bool {
-	let git = &app.session.settings.git;
-	if crate::view::phone::on(app) {
-		git.phone_diff_wrap
-	} else {
-		git.diff_wrap
-	}
-}
-
-/// Whether diffs show side by side: on the phone its own setting (off by
-/// default), else the desktop's.
-pub const fn splits(app: &Tern) -> bool {
-	let git = &app.session.settings.git;
-	if crate::view::phone::on(app) {
-		git.phone_diff_split
-	} else {
-		git.diff_split
-	}
 }
 
 /// The text size the diff and the whole file show (px): the file blocks'.
@@ -486,9 +469,17 @@ pub fn picked_text(app: &Tern, id: u64) -> String {
 	open
 		.rows
 		.iter()
-		.filter_map(|&i| doc.rows.get(i).and_then(model::row_text))
+		.filter_map(|&i| doc.rows.get(i).and_then(diff::model::row_text))
 		.collect::<Vec<_>>()
 		.join("\n")
+}
+
+/// The file's lines the picked rows of block `id`'s diff span, first to
+/// last: on the new side when any row has a line there, else on the old
+/// side. `None` without picked rows, or while no diff shows.
+pub fn picked_lines(app: &Tern, id: u64) -> Option<crate::reviews::Lines> {
+	open(app, id).filter(|o| !o.rows.is_empty())?;
+	body::comment_target(app, id, None)
 }
 
 /// Block `id`'s diff selection for an agent: the lines its text selection
@@ -551,8 +542,14 @@ fn snippet_of(
 		_ => None,
 	};
 	Some(DiffSnippet {
-		file: FileRef { host: hosts::host_of(id), path: repo.root.join(&request.path) },
-		old: request.old_path.as_ref().map(|old| repo.root.join(old)),
+		file: FileRef {
+			host: hosts::host_of(id),
+			path: stencil_files::proto::join(&repo.root, request.path.as_bytes()),
+		},
+		old: request
+			.old_path
+			.as_ref()
+			.map(|old| stencil_files::proto::join(&repo.root, old.as_bytes())),
 		scope: snippet::scope_label(&request.scope, subject),
 		runs,
 	})

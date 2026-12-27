@@ -52,12 +52,12 @@ use super::{
 	webkit::{self, Report, View},
 	wpe_platform::{self, Platform},
 };
-#[cfg(target_os = "linux")]
-use crate::{PointerButton, linux::web::egl};
 use crate::{
-	WebInspector, WebProxy, WebStore,
+	ClipboardData, WebInspector, WebProxy, WebStore,
 	dl::{Library, api},
 };
+#[cfg(target_os = "linux")]
+use crate::{PointerButton, linux::web::egl};
 
 #[cfg(target_os = "linux")]
 api! {
@@ -386,6 +386,8 @@ pub struct Engine {
 	proxy:      Option<(webkit::ProxyApi, WpeProxy)>,
 	/// Its connecting ahead of a page, when it has it ([`Self::warm`]).
 	preconnect: Option<WpePreconnect>,
+	#[cfg(not(windows))]
+	audio:      Option<webkit::FeatureSet>,
 }
 
 /// WPE WebKit's library, as the loader knows it.
@@ -591,6 +593,8 @@ impl Engine {
 			sessions: RefCell::default(),
 			proxy,
 			preconnect,
+			#[cfg(not(windows))]
+			audio: webkit::FeatureSet::load(lib, &[c"AudioOutput"]),
 		})
 	}
 
@@ -692,6 +696,34 @@ impl Engine {
 				}
 			},
 			Backend::Platform(platform) => platform.stage_paste(&self.glib, text, html),
+		}
+	}
+
+	/// Installs the host callback receiving local WPE Platform clipboard writes
+	/// (no-op on legacy `WPEBackend-fdo`, which keeps its own pasteboard).
+	#[cfg_attr(
+		not(target_os = "linux"),
+		allow(
+			dead_code,
+			reason = "only Linux installs a host clipboard sink on the in-process engine"
+		)
+	)]
+	pub fn set_clipboard_write(&self, write: impl Fn(&ClipboardData) + 'static) {
+		match &self.backend {
+			#[cfg(target_os = "linux")]
+			Backend::Fdo { .. } => {
+				let _ = write;
+			},
+			Backend::Platform(_) => Platform::set_clipboard_write(write),
+		}
+	}
+
+	/// Whether local clipboard writes are bridged directly through WPE Platform.
+	pub fn bridges_clipboard_writes(&self) -> bool {
+		match &self.backend {
+			#[cfg(target_os = "linux")]
+			Backend::Fdo { .. } => false,
+			Backend::Platform(_) => Platform::has_clipboard_write(),
 		}
 	}
 
@@ -898,6 +930,10 @@ impl Engine {
 			let settings = (self.webkit.webkit_web_view_get_settings)(raw);
 			let extras = i32::from(crate::webview_policy().inspectable);
 			(self.webkit.webkit_settings_set_enable_developer_extras)(settings, extras);
+			#[cfg(not(windows))]
+			if let Some(audio) = &self.audio {
+				audio.set_enabled(settings, true);
+			}
 		}
 		Ok(raw)
 	}

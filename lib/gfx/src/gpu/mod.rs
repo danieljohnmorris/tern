@@ -123,8 +123,8 @@ pub use self::{
 		Acquired, AdapterInfo, AdapterKind, Address, Api, Attribute, Blend, BufferDesc, BufferUses,
 		Caps, Compare, Cull, DepthState, Entry, EntryKind, Error, Factor, Filter, Format, Handles,
 		InstanceDesc, Lap, LayoutDesc, Load, MAX_DYNAMIC, MAX_GROUPS, MAX_VERTEX_BUFFERS, Pacing,
-		SamplerDesc, Stages, Step, Store, SurfaceCaps, SurfaceConfig, SurfaceTarget, TextureDesc,
-		TextureWrite, Topology, UNIFORM_ALIGN, Uses, VertexFormat, VertexLayout,
+		PciAddress, SamplerDesc, Stages, Step, Store, SurfaceCaps, SurfaceConfig, SurfaceTarget,
+		TextureDesc, TextureWrite, Topology, UNIFORM_ALIGN, Uses, VertexFormat, VertexLayout,
 	},
 };
 
@@ -793,6 +793,12 @@ impl<B: Backend> Device<B> {
 	#[must_use]
 	pub fn stopwatch(&self, laps: u32) -> Option<Stopwatch<B>> {
 		self.0.raw.stopwatch(laps).map(Stopwatch)
+	}
+
+	/// Releases completed submissions' resources without waiting for the GPU.
+	#[cfg(native)]
+	pub(crate) fn retire_completed(&self) {
+		self.0.raw.retire_completed();
 	}
 
 	/// Blocks until the GPU ran everything submitted; the stopwatch laps

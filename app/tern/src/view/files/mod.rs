@@ -12,8 +12,8 @@
 //! lists and commit composer, [`crate::view::git::changes`]) and **Refs**
 //! (the ref digest, [`crate::view::git::refs`]). They show only while the
 //! pane follows a git checkout ([`crate::view::git::focused_root`]): as
-//! one-click tabs in the title bar over the pane where it has room
-//! ([`band`]), else dropping down from the header's title ([`switch`]);
+//! one-click tabs in the title bar over the pane or in its header where
+//! they have room ([`band`]), else dropping down from the title ([`switch`]);
 //! the chosen tab is kept ([`filetree::FilesTab`]). A git tab's body lies
 //! over the tree, which stays laid out (hidden, not removed), so coming
 //! back finds its rows and scroll as they were; the tree's keys apply on
@@ -22,11 +22,12 @@
 //! DOM:
 //!
 //! ```text
-//! nav.ft[aria-label=Files]   (.t-changes / .t-refs: that tab shows; .tabs: the title bar shows
-//!                            the views, [`band`])
+//! nav.ft[aria-label=Files]   (.t-changes / .t-refs: that tab shows; .tabs: the segmented switcher
+//!                            shows the views, [`band`])
 //!   header.ft-head
 //!     button.ft-title  glyph · root name · host chip · chevron (the views' door, [`switch`])
-//!     div.ft-tools     pin · plugins · more (new file, collapse all, …) · hide
+//!     div.ft-tools     pin · plugins · more (new file, collapse all, …) · div.ft-fv (the views as
+//!                      segments, with Side tabs, [`band::Segments`]) · hide
 //!     div.ft-views[role=tablist]  Files · Changes · Branches & tags, dropped from the title
 //!   div.ft-filter   funnel · input · count (shown on ⌘F or /)
 //!   div.ft-main                 a retained fragment ([`sync_retention`])
@@ -144,32 +145,33 @@ struct Slide {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct HeadProps {
 	/// A root is open.
-	has_root:   bool,
+	has_root:    bool,
 	/// Root name (or resolving folder name when pending).
-	name:       String,
+	name:        String,
 	/// Resolving a root directory.
-	pending:    bool,
+	pending:     bool,
 	/// Remote host's name.
-	host:       String,
+	host:        String,
 	/// Pinned.
-	pinned:     bool,
+	pinned:      bool,
 	/// Selected count (> 1: the foot counts it).
-	selected:   usize,
+	selected:    usize,
 	/// Live.
-	live:       bool,
+	live:        bool,
 	/// The host is reconnecting.
-	offline:    bool,
+	offline:     bool,
 	/// The block doesn't report its directory.
-	unreported: bool,
+	unreported:  bool,
 	/// Plugin header buttons.
-	plugins:    Vec<crate::plugins::FilesButton>,
+	plugins:     Vec<crate::plugins::PaneButton>,
 	/// Active tab.
-	tab:        FilesTab,
+	tab:         FilesTab,
 	/// Whether the pane follows a git checkout.
-	in_repo:    bool,
-	/// The title bar over the pane shows the views as one-click tabs, which
-	/// no longer drop out of the title ([`band::holds`]).
-	view_tabs:  bool,
+	in_repo:     bool,
+	/// The header offers the segments with Side tabs.
+	header_tabs: bool,
+	/// One-click tabs replace the title's dropdown ([`band::holds`]).
+	view_tabs:   bool,
 }
 
 /// The state card shown over the body.
@@ -283,6 +285,7 @@ impl RetainedComponent for FilesPane {
 				class:t-refs={head.tab == FilesTab::Refs}
 				aria-label={stencil_i18n::tr!("files_carly.files_mod.files")}>
 				<header class="ft-head" class:pinned={head.pinned}
+					class:segmented={head.header_tabs && head.view_tabs}
 					style:--ft-pb={head.plugins.len()}>
 					<button class="ft-title" type="button" disabled={(!head.in_repo).then_some(true)}
 						title={head.has_root.then_some(head.name.as_str())}
@@ -326,6 +329,9 @@ impl RetainedComponent for FilesPane {
 							on:click={|doc, ev| { doc.emit(ev.current, TreeAction::MoreMenu(ev.current)); }}>
 							<i:more/>
 						</button>
+						if head.header_tabs {
+							<band::Segments props={(band::Placement::Header, head.view_tabs.then_some(head.tab))}/>
+						}
 						<button class="icon-btn ft-hb ft-hide"
 							title={toggle_title(true)}
 							aria-label={stencil_i18n::tr!("files_carly.files_mod.hide_files")}
@@ -452,10 +458,6 @@ pub struct TreeView {
 	width:        Option<(u16, bool)>,
 	/// Shown (the stage's margin changes at once: [`sync_width`]).
 	open:         bool,
-	/// The pane's on state when this window keeps its own apart from the
-	/// setting: the quick terminal's, hidden as it opens whatever the other
-	/// windows show ([`super::quick::mount`]).
-	pub own:      Option<bool>,
 	/// The pane's views in the title bar over it.
 	pub band:     band::Band,
 	/// The slide in or out under way.
@@ -571,14 +573,10 @@ pub fn has_focus(app: &Tern) -> bool {
 			.is_some_and(|f| f == app.tree.root || app.ui.ancestors(f).any(|a| a == app.tree.root))
 }
 
-/// Whether the pane is on (what the toggles show: the window's own state
-/// when it keeps one, [`TreeView::own`], else the setting); it shows unless
-/// [`unreadable`].
+/// Whether the pane is on in this window (what the toggles show); it shows
+/// unless [`unreadable`].
 pub const fn is_open(app: &Tern) -> bool {
-	match app.tree.own {
-		Some(open) => open,
-		None => app.session.settings.file_tree.open,
-	}
+	app.session.files_open()
 }
 
 /// Whether the Files tab follows a folder it can't show
@@ -659,10 +657,11 @@ fn sync_tabs(app: &mut Tern) {
 	switch::offer(app, menu);
 	// Focus stays in the pane, on the tab now shown (on the views while
 	// their arrows move through them).
-	let on_views = app
-		.ui
-		.focused()
-		.is_some_and(|f| app.ui.ancestors(f).any(|a| a == tabs));
+	let on_views = app.ui.focused().is_some_and(|f| {
+		app.ui
+			.ancestors(f)
+			.any(|a| a == tabs || (!menu && app.ui.has_class(a, "ft-fv")))
+	});
 	if had_focus && !on_views {
 		focus_tab(app);
 	}
@@ -803,13 +802,11 @@ pub fn toggle(app: &mut Tern) {
 	app.render();
 }
 
-/// Shows or hides the pane, keeping the setting (a window with a state of its
-/// own keeps that instead: [`TreeView::own`]).
+/// Shows or hides this window's pane; the next new window starts the same
+/// (the quick terminal's choice stays its own).
 pub fn set_open(app: &mut Tern, open: bool) {
-	if let Some(own) = &mut app.tree.own {
-		*own = open;
-		app.render();
-	} else if app.session.settings.file_tree.open != open {
+	app.session.set_files_open(open);
+	if !app.is_quick() && app.session.settings.file_tree.open != open {
 		app.session.settings.file_tree.open = open;
 		app.session.save_settings();
 	}
@@ -1108,6 +1105,11 @@ fn sync_width(app: &mut Tern, open: bool) {
 	app.ui
 		.style(root)
 		.var("--ft-w", Length::Px(f32::from(width)));
+	if app.session.take_files_landing() {
+		// As if the window had opened this way: no old place to slide from.
+		app.tree.width = None;
+		app.tree.open = open;
+	}
 	if app.tree.width == Some(want) && app.tree.open == open {
 		return;
 	}
@@ -1376,6 +1378,7 @@ fn grip_up(app: &mut Tern, current: NodeId) {
 /// The header (root name, host chip, pin) and footer props.
 fn head_props(app: &Tern, in_repo: bool) -> HeadProps {
 	let files = &app.session.files;
+	let header_tabs = band::in_header(app);
 	let view_tabs = band::holds(app);
 	let plugins = app.plugins.files_buttons().to_vec();
 	let tab = tab(app);
@@ -1391,6 +1394,7 @@ fn head_props(app: &Tern, in_repo: bool) -> HeadProps {
 			plugins,
 			tab,
 			in_repo,
+			header_tabs,
 			view_tabs,
 			..HeadProps::default()
 		};
@@ -1423,6 +1427,7 @@ fn head_props(app: &Tern, in_repo: bool) -> HeadProps {
 		plugins,
 		tab,
 		in_repo,
+		header_tabs,
 		view_tabs,
 	}
 }
@@ -1606,11 +1611,12 @@ pub(super) fn scroll_to_focus(app: &mut Tern, i: usize, center: bool, focus: boo
 	});
 }
 
-/// Finishes a layout-deferred scroll: clears the pinned path line, updates it,
-/// and optionally moves focus to the revealed row.
+/// Finishes a layout-deferred scroll: clears the pinned path line, updates it
+/// and the name field, and optionally moves focus to the revealed row.
 fn reveal_done(app: &mut Tern, i: usize, focus: bool) {
 	clear_path(app, i);
 	rows::scrolled(app);
+	ops::place(app);
 	if focus {
 		app.ui.settle_items();
 		if let Some(node) = items(app).and_then(|items| app.ui.item_element(items, i)) {
@@ -1633,7 +1639,7 @@ fn clear_path(app: &mut Tern, i: usize) {
 	let z = zoom::factor(app);
 	for _ in 0..3 {
 		let scroll = app.ui.node(body).scroll[1] / z;
-		let named = rows::folders(flat, scroll, row_h);
+		let named = rows::folders(flat, scroll, row_h, app.tree.ops.naming());
 		let bottom = if named.is_empty() { 0.0 } else { row_h };
 		if named.contains(&i) || top >= scroll + bottom - 0.5 {
 			return;
@@ -1731,7 +1737,9 @@ pub fn collapse_all(app: &mut Tern) {
 	app.render();
 }
 
-/// Picks a local folder and pins it (Open folder…).
+/// Picks a local folder and pins it (Open folder…). An empty session shows
+/// the folder itself, even one inside the shown tree, and its next tab starts
+/// there.
 pub fn open_folder(app: &mut Tern) {
 	let dialog = stencil_window::system::OpenDialog {
 		title: Some(stencil_i18n::tr!("files_carly.files_mod.open_folder_2").into_owned()),
@@ -1744,7 +1752,13 @@ pub fn open_folder(app: &mut Tern) {
 			if let stencil_window::system::DialogResult::Open { files, .. } = result
 				&& let Some(path) = files.into_iter().next()
 			{
-				open_dir(app, &FileRef { host: hosts::LOCAL, path });
+				let dir = FileRef { host: hosts::LOCAL, path };
+				if app.session.tab().is_none() {
+					app.session.start_empty_in(&dir.path);
+					let key = RootKey { host: dir.host, path: dir.path.clone() };
+					filetree::pin(&mut app.session, Some(key));
+				}
+				open_dir(app, &dir);
 			}
 		});
 }
@@ -1938,6 +1952,27 @@ mod tests {
 	use crate::{session::Session, settings::Settings};
 
 	#[test]
+	fn each_window_shows_or_hides_its_own_pane() {
+		let window =
+			|settings: Settings| Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		// Headless sessions don't publish their saves: do it for them.
+		let toggled = |app: &mut Tern, other: &mut Tern| {
+			toggle(app);
+			crate::settings::publish(&app.session.settings);
+			assert!(other.session.follow_saved().is_some(), "the other window takes the save on");
+		};
+		let (mut a, mut b) = (window(Settings::default()), window(Settings::default()));
+
+		toggled(&mut a, &mut b);
+		assert_eq!((is_open(&a), is_open(&b)), (true, false));
+		assert!(is_open(&window(a.session.settings.clone())), "a new window starts the same");
+
+		toggled(&mut b, &mut a);
+		toggled(&mut a, &mut b);
+		assert_eq!((is_open(&a), is_open(&b)), (false, true));
+	}
+
+	#[test]
 	fn first_open_slides_but_restoring_an_open_pane_does_not() {
 		for restored in [false, true] {
 			let mut settings = Settings::default();
@@ -1964,6 +1999,41 @@ mod tests {
 					"Files should slide: {start:?} → {mid:?} → {end:?}"
 				);
 			}
+		}
+	}
+
+	/// A launch draws the window before its saved structure comes: what that
+	/// says of the pane shows in one frame, and only toggles slide.
+	#[test]
+	fn a_saved_pane_that_comes_after_the_first_frame_lands_at_once() {
+		for open in [true, false] {
+			let mut settings = Settings::default();
+			settings.file_tree.open = !open;
+			let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+			app.ui.update(0.0);
+			app.ui.update(1000.0);
+			let place = |app: &mut Tern| {
+				let pane = app.tree.root;
+				let shown = mounted(app) && app.ui.rendered(pane);
+				let stage = app.ui.rect(app.stage.root()).raw();
+				(shown.then(|| app.ui.rect(pane).raw().x), stage.x, stage.w)
+			};
+			let before = place(&mut app);
+
+			app.session.land_files_open(open);
+			app.render();
+			app.ui.update(1000.0);
+			let landed = place(&mut app);
+			assert_ne!(landed, before);
+			assert_eq!(landed.0.is_some(), open);
+			for now in [1100.0, 2000.0] {
+				app.ui.update(now);
+				assert_eq!(place(&mut app), landed, "open: {open}, at {now} ms");
+			}
+
+			toggle(&mut app);
+			app.ui.update(2000.0);
+			assert!(app.tree.slide.is_some(), "a toggle still slides");
 		}
 	}
 }

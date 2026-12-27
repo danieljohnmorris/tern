@@ -109,6 +109,11 @@ pub(crate) trait Handler {
 	fn pm(&mut self, data: &[u8]);
 	/// A SOS string (`ESC X`).
 	fn sos(&mut self, data: &[u8]);
+	/// Whether [`Parser::advance_yielding`] should stop immediately after the
+	/// last step and return the consumed byte count.
+	fn should_yield(&self) -> bool {
+		false
+	}
 }
 
 /// A parsed CSI sequence (for example `CSI ? 1049 h`), borrowed from the
@@ -237,6 +242,7 @@ impl Params {
 	/// Finishes a whole CSI list after a scalar prefix has already been
 	/// decoded into `values[..n]`; `sep` follows its last value. For purely
 	/// semicolon lists the values are the groups, including for RGB SGR.
+	#[inline]
 	fn collect_groups(
 		&mut self,
 		bytes: &[u8],
@@ -244,9 +250,48 @@ impl Params {
 		mut sep: u8,
 		mut n: usize,
 	) -> Option<u8> {
+		let len = bytes.len();
+		let mut pos = *at;
 		while sep == b';' {
-			sep = self.collect_field(bytes, at, &mut n)?;
+			pos += 1;
+			if pos >= len {
+				return None;
+			}
+			let mut byte = bytes[pos];
+			if byte.is_ascii_digit() {
+				let start = pos;
+				let mut value = u32::from(byte - b'0');
+				loop {
+					pos += 1;
+					if pos >= len {
+						return None;
+					}
+					byte = bytes[pos];
+					if !byte.is_ascii_digit() {
+						break;
+					}
+					if pos - start < usize::from(MAX_CSI_DIGITS) {
+						value = value.wrapping_mul(10).wrapping_add(u32::from(byte - b'0'));
+					}
+				}
+				if n >= MAX_CSI_PARAMS {
+					return None;
+				}
+				self.values[n] = value;
+				n += 1;
+				sep = byte;
+			} else {
+				sep = byte;
+				if matches!(sep, b';' | b':') {
+					if n >= MAX_CSI_PARAMS {
+						return None;
+					}
+					self.values[n] = 0;
+					n += 1;
+				}
+			}
 		}
+		*at = pos;
 		let mut groups = n;
 		if sep == b':' {
 			// The last scalar opens a group. Only now do we need offsets.
@@ -276,6 +321,7 @@ impl Params {
 
 	/// Collects the field after a separator. An empty field ended by
 	/// another separator is zero; an empty field at the trailer is absent.
+	#[inline]
 	fn collect_field(&mut self, bytes: &[u8], at: &mut usize, n: &mut usize) -> Option<u8> {
 		*at += 1;
 		let first = *bytes.get(*at)?;
@@ -334,6 +380,7 @@ impl Eq for Params {}
 
 /// Reads a decimal field of a complete CSI, leaving `at` on its terminator.
 /// Only the low 32 bits of the first 16 digits are delivered.
+#[inline(always)]
 fn whole_csi_value(bytes: &[u8], at: &mut usize, mut byte: u8) -> Option<(Option<u32>, u8)> {
 	if !byte.is_ascii_digit() {
 		return Some((None, byte));
@@ -1145,6 +1192,30 @@ impl Parser {
 		self.base += bytes.len() as u64;
 		self.finish(handler);
 		self.flush_print(handler);
+	}
+
+	/// Like [`Self::advance`], stopping right after any step where
+	/// `handler.should_yield()` becomes true and returning the bytes consumed.
+	pub(crate) fn advance_yielding<H: Handler>(&mut self, handler: &mut H, bytes: &[u8]) -> usize {
+		self.apc_ends.clear();
+		let mut at = 0;
+		while at < bytes.len() {
+			at = match self.state {
+				State::Normal => self.consume_normal(handler, bytes, at),
+				State::Esc => self.consume_esc(handler, bytes, at),
+				State::Csi => self.consume_csi(handler, bytes, at),
+				State::Str(kind) => self.consume_string(handler, kind, bytes, at),
+			};
+			if handler.should_yield() {
+				break;
+			}
+		}
+		self.base += at as u64;
+		if at == bytes.len() {
+			self.finish(handler);
+		}
+		self.flush_print(handler);
+		at
 	}
 
 	/// [`Parser::advance`], also appending the output parsed so far to the

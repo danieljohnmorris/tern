@@ -563,6 +563,16 @@ fn drop_mounted(
 		return;
 	}
 	if taken {
+		// The head and lines of a run ([`crate::fold`]) before a call of a
+		// packed column outlive that column: taken out, they seat again with
+		// the call when it scrolls back.
+		let run =
+			|&deco: &NodeId| ui.has_class(deco, "sf-work-head") || ui.has_class(deco, "sf-work-line");
+		if ui.projected_prefix(m.el).iter().any(run)
+			&& let Some(parent) = ui.parent(m.el)
+		{
+			ui.set_projected_item_prefix(parent, m.el, &[]);
+		}
 		return;
 	}
 	if exit {
@@ -645,17 +655,16 @@ fn common(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 		style = style.with(Property::FlexShrink, s);
 	}
 	match p.get("basis") {
-		Some(Value::Number(n)) => {
-			#[expect(clippy::cast_possible_truncation, reason = "a CSS percentage")]
-			let pct = (n.as_f64().unwrap_or(0.0) * 100.0) as f32;
-			style = style.with(Property::FlexBasis, Length::Percent(pct));
-		},
 		Some(Value::String(s)) if s == "content" => {
 			style = style
 				.with(Property::FlexBasis, Keyword::Auto)
 				.with(Property::FlexShrink, 0.0);
 		},
-		_ => {},
+		basis => {
+			if let Some(e) = basis.and_then(Extent::parse) {
+				style = e.bound(style, Property::FlexBasis);
+			}
+		},
 	}
 	for (prop, props) in [
 		("min", [Property::MinWidth, Property::MinHeight]),
@@ -690,6 +699,11 @@ fn common(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
 	// A block the work fold is closing keeps the room its closing reads.
 	let style = if cx.ui.is_exiting(el) {
 		fold::keep_room(cx.ui, el, style)
+	} else {
+		style
+	};
+	let style = if p.str("role") == Some("omp.composer.context") {
+		crate::tray::keep_ride(cx.ui, el, style)
 	} else {
 		style
 	};

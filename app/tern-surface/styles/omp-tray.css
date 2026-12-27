@@ -20,11 +20,11 @@
 	}
 
 	/* a state's colors are the fleet's (omp-fleet.css: --fleet-c draws, --fleet-ink writes); an agent
-	   that runs but only waits on its own agents or jobs (`data-waiting`) has the accent at rest, its
-	   glyph too (--fg-c) */
+	   that runs but only waits on its own agents or jobs (`data-waiting`) has running's color at rest,
+	   its glyph too (--fg-c) */
 	.sf-col.sf-tray [data-status='running'][data-waiting],
 	.sf-deco.sf-tray-dots [data-status='running'][data-waiting] {
-		--fleet-c: var(--accent-ring);
+		--fleet-c: var(--live-ring);
 		--fg-c: var(--fleet-c);
 	}
 
@@ -68,10 +68,9 @@
 	}
 }
 
-
 /* ---------- the composer's context line rides the tray (tray.rs `ride`): while the tray shows it
    lies along the tray's top edge, inside its corners, instead of the composer's top edge, which
-   the tray covers. The dock says how far up and in; the line follows each frame of the tray's
+   the tray covers. The meter says how far up and in; the line follows each frame of the tray's
    height change. Its share and window labels sit in the 12px clear band over the tray. It is
    placed against its containing block (what `ride` measures) even where a skin keeps it in the
    column's flow (Console), where the insets would otherwise only shift it and a width of auto
@@ -88,7 +87,6 @@
 		width: auto;
 	}
 }
-
 
 /* ---------- the tray */
 @scope (.sf-region) {
@@ -144,6 +142,15 @@
 		}
 		&.peek .sf-tray-peek {
 			height: 152px;
+		}
+
+		/* "Kill? Press again" for a screen reader (tray.rs `arm_kill`) */
+		.sf-tray-say {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
 		}
 
 		/* what omp sends for the closer look: a head (dot, name, meta, elapsed, its actions and a close
@@ -239,10 +246,27 @@
 					width: 13px;
 					height: 13px;
 				}
+				/* Kill pressed once: it asks for the second press itself (tray.rs `arm_kill`) */
+				&.kill {
+					color: var(--bad-ink);
+					background: var(--bad-tint);
+					&:hover {
+						color: var(--bad-ink);
+						background: var(--bad-tint-strong);
+					}
+					> :not(.sf-tray-again) {
+						display: none;
+					}
+				}
 			}
 			:is([data-role='omp.tray.time'], [data-role='omp.tray.tools']) + .sf-button {
 				margin-left: 2px;
 			}
+		}
+		/* Kill asks again (tray.rs `arm_kill`): its longer words keep the buttons in reach, the name
+		   gives way */
+		&.asks-kill .sf-row[data-role='omp.tray.peek.head'] > [data-role='omp.tray.name'] {
+			flex-shrink: 1;
 		}
 		[data-role='omp.tray.peek.meta'] {
 			flex: 0 3 auto;
@@ -288,7 +312,7 @@
 				&::before {
 					content: '●';
 					font-size: 10px;
-					color: var(--accent-ink);
+					color: var(--live-ink);
 					animation: sf-tray-breathe 2.4s ease-in-out infinite;
 				}
 			}
@@ -668,7 +692,9 @@
 				color: var(--t4);
 			}
 		}
-		.sf-row[data-role='omp.tray.head'] > [data-role='omp.tray.time'] + [data-role='omp.tray.tools'] {
+		.sf-row[data-role='omp.tray.head']
+			> [data-role='omp.tray.time']
+			+ [data-role='omp.tray.tools'] {
 			margin-left: calc(-1 * var(--sf-tray-head-gap));
 		}
 
@@ -805,15 +831,12 @@
 			text-align: left;
 			color: var(--bad-ink);
 			/* the bad tint over an opaque face, so the row under it does not show through */
-			background:
-				linear-gradient(var(--bad-tint), var(--bad-tint)),
-				var(--bg-6);
+			background: linear-gradient(var(--bad-tint), var(--bad-tint)), var(--bg-6);
 			cursor: pointer;
 			animation: sf-tray-fade 0.14s var(--out);
 			&:hover {
 				background:
-					linear-gradient(var(--bad-tint-strong), var(--bad-tint-strong)),
-					var(--bg-6);
+					linear-gradient(var(--bad-tint-strong), var(--bad-tint-strong)), var(--bg-6);
 			}
 		}
 
@@ -1271,7 +1294,7 @@
 
 	/* ---------- the dots tier: no tray surface; the composer and its context line as without a tray,
 	   and in the status row, after its words, a dot per card in the cards' order: its state's glyph,
-	   running breathing in the accent, settled ones quiet, cards in a row that settled alike one dot
+	   running breathing in --live, settled ones quiet, cards in a row that settled alike one dot
 	   with their count (`✓7`); at most 8, then `+N`. Resting on a dot floats its card over the
 	   status row (the dot ringed), a click opens it */
 	.sf-col.sf-tray.tier-dots {
@@ -1510,7 +1533,6 @@
 	}
 }
 
-
 @keyframes sf-tray-breathe {
 	50% {
 		opacity: 0.45;
@@ -1519,7 +1541,9 @@
 
 /* the keyboard is in the tray: the composer reads as not focused, no caret */
 @scope (.sf-region) {
-	.sf-region.sf-dock:has(.sf-tray-strip:focus) .sf-col[data-role^='omp.editor'] .sf-caret {
+	.sf-region.sf-dock:has(> .sf-tray > .sf-tray-cards > .sf-tray-strip:focus)
+		.sf-col[data-role^='omp.editor']
+		.sf-caret {
 		visibility: hidden;
 	}
 	/* a card with a menu presses in under a finger's long press */

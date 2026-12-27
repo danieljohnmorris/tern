@@ -30,6 +30,7 @@ use tern_icons::Icon;
 use super::{body, head, open, split};
 use crate::view::{
 	Tern,
+	diff::rows,
 	git::{
 		self, Origin, changes, fmt,
 		patch_view::{self, Zeros},
@@ -163,7 +164,7 @@ pub(super) fn sync_head(app: &mut Tern, id: u64, ctl: NodeId) {
 			if let Some((plus, minus)) = stat_parts
 				&& (plus.is_some() || minus.is_some())
 			{
-				<span class="ki-lines">
+				<span class="kd-w">
 					if let Some(a) = plus { <span class="a">{a}</span> }
 					if let Some(d) = minus { <span class="d">{d}</span> }
 				</span>
@@ -391,19 +392,19 @@ pub fn sync_pin(app: &mut Tern, id: u64) {
 						Some(false) => {
 							<button class="kp-hb bad tp-press tp-btn"
 								title={tr!("git.diff_phone.discard_this_hunk_from_the_working")}
-								on:click={body::RowsAction::ApplyHunk { revision, header: h.row, action: RowAction::Discard }}>
+								on:click={rows::Action::ApplyHunk { revision, header: h.row, action: RowAction::Discard }}>
 								{tr!("git.diff_phone.discard_2")}
 							</button>
 							<button class="kp-hb tp-press tp-btn"
 								title={tr!("git.diff_phone.stage_this_hunk")}
-								on:click={body::RowsAction::ApplyHunk { revision, header: h.row, action: RowAction::Stage }}>
+								on:click={rows::Action::ApplyHunk { revision, header: h.row, action: RowAction::Stage }}>
 								{tr!("git.diff_phone.stage_hunk")}
 							</button>
 						},
 						Some(true) => {
 							<button class="kp-hb tp-press tp-btn"
 								title={tr!("git.diff_phone.unstage_this_hunk")}
-								on:click={body::RowsAction::ApplyHunk { revision, header: h.row, action: RowAction::Unstage }}>
+								on:click={rows::Action::ApplyHunk { revision, header: h.row, action: RowAction::Unstage }}>
 								{tr!("git.diff_phone.unstage_hunk")}
 							</button>
 						},

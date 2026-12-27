@@ -103,7 +103,7 @@ use super::{
 use crate::{
 	layout::Node,
 	limits::Limits,
-	session::{Pane, Session, TabColor},
+	session::{Session, TabColor},
 	settings::Layout,
 };
 
@@ -124,8 +124,8 @@ impl Reaction for Tabbar {
 	const SHEET: Option<(&'static str, &'static Sheet)> = Some(("tn-tabbar", &TABS));
 	const SKINS: &'static [Sheet] = &[super::hosts::HOSTS];
 
-	fn react(app: &mut Tern, _: NodeId, _: &(), _: Change) {
-		sync(app);
+	fn react(app: &mut Tern, _: NodeId, (): &(), change: Change) {
+		sync_for(app, change);
 	}
 }
 
@@ -180,47 +180,48 @@ const SWAP_IN_MS: f64 = 160.0;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TabRow {
 	/// Its tab's id (stable across closes and moves, unlike `index`).
-	pub id:       u64,
+	pub id:     u64,
 	/// Its index into [`Session::tabs`] (what selecting it passes).
-	pub index:    usize,
+	pub index:  usize,
 	/// Its tab group/folder id, if any.
-	pub group:    Option<u64>,
+	pub group:  Option<u64>,
 	/// Title, without the session icon its focused leaf's icon wears
 	/// ([`Deck::beside`]).
-	pub title:    String,
+	pub title:  String,
 	/// Its color label.
-	pub color:    Option<TabColor>,
+	pub color:  Option<TabColor>,
 	/// Its resource limits (a gauge shows while it has any).
-	pub limits:   Limits,
+	pub limits: Limits,
 	/// The focused leaf's directory, and the pane count when split; in Rail
-	/// with [`Settings::tab_activity`](crate::settings::Settings), its
-	/// agent's activity instead while it reports one ([`Self::activity`]).
-	pub sub:      String,
-	/// `sub` is its agent's activity, which the tab's label speaks too.
-	pub activity: bool,
+	/// with [`Settings::tab_activity`](crate::settings::Settings), what a
+	/// program in it says instead ([`Self::said`]).
+	pub sub:    String,
+	/// `sub` is what a program in it says ([`tabrow::Line`]), which the
+	/// tab's label speaks too.
+	pub said:   bool,
 	/// Pane count.
-	pub panes:    usize,
+	pub panes:  usize,
 	/// Active.
-	pub on:       bool,
+	pub on:     bool,
 	/// Picked with other tabs ([`picked`]).
-	pub picked:   bool,
+	pub picked: bool,
 	/// Its Deck icon.
-	pub deck:     Deck,
+	pub deck:   Deck,
 	/// Its title is a name ([`tab_name`]): its `title` heads its blocks with
 	/// it ([`tooltip`]).
-	pub named:    bool,
+	pub named:  bool,
 	/// Its blocks' labels ([`Session::tab_labels`]): its `title`'s lines.
-	pub labels:   Vec<String>,
+	pub labels: Vec<String>,
 	/// The open, unnamed tab of a split whose panes wear their headers
 	/// (Preferences › Panes): the headers name its panes, so the strip
 	/// keeps its icons and drops the title rather than say one twice.
-	pub headed:   bool,
+	pub headed: bool,
 	/// Where tabs are text alone ([`Layout::tab_icons`]): its blocks
 	/// (leaves and `PiPs`) whose icons lead the title, the others in
 	/// reading order, then the focused leaf the title names.
-	pub faces:    Vec<Card>,
+	pub faces:  Vec<Card>,
 	/// How often another client changed it (each change flashes it).
-	pub peer:     u32,
+	pub peer:   u32,
 }
 
 /// The strip's motion under way: its animations, the gliding fill, closing
@@ -321,17 +322,10 @@ pub struct Tabbar {
 	/// The tabs picked together by Shift- and ⌘-clicks (Ctrl on PCs), by
 	/// id, as last picked ([`picked`] says which still hold).
 	picked:         Vec<u64>,
-	/// A plain press or completed click in either tab list.
-	rename_click:   Option<RenameClick>,
 	/// The New tab button's block strip.
 	pub(super) add: super::addstrip::AddStrip,
 	/// A request for the next layout pass, consumed by [`follow`].
 	reveal:         Option<Reveal>,
-}
-
-enum RenameClick {
-	Pressed { tab: u64, second: bool },
-	Clicked(u64),
 }
 
 enum Reveal {
@@ -345,12 +339,17 @@ enum Reveal {
 /// space's, the phone's drawer every session's); a plugin's
 /// `tern.chrome.tab_title` titles them where it gives one.
 pub fn tab_rows(app: &Tern, space: u64) -> Vec<TabRow> {
-	rows_in(app, space, &picked(app))
+	rows_in(app, space, &picked(app), &[])
 }
 
-fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
+/// `painted`: the buttons whose painted text of a program still holds
+/// ([`tabrow::said`]).
+fn rows_in(app: &Tern, space: u64, picked: &[u64], painted: &[(u64, NodeId)]) -> Vec<TabRow> {
 	let (s, plugins) = (&app.session, &app.plugins);
 	let layout = super::shell::layout(app);
+	// Only Rail shows the second line a program's text takes, and vertical
+	// tabs hide Rail's.
+	let second_line = layout == Some(Layout::Rail) && !super::vtabs::vertical(app);
 	let flat = layout.is_some_and(|layout| !layout.tab_icons());
 	s.tabs
 		.iter()
@@ -375,10 +374,22 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 				}
 			});
 			let deck = Deck::of(s, t);
-			// Only Rail shows the second line the activity takes.
-			let activity = pane
-				.filter(|_| s.settings.tab_activity && layout == Some(Layout::Rail))
-				.and_then(Pane::activity);
+			let said = second_line
+				.then(|| match painted.iter().find(|(id, _)| *id == t.id) {
+					Some(&(_, root)) => tabrow::said(&app.ui, root).map(str::to_owned),
+					// A folded tab has no painted line; don't take its screen
+					// either.
+					None
+						if t
+							.group
+							.and_then(|id| s.group_of(id))
+							.is_some_and(|g| g.collapsed) =>
+					{
+						None
+					},
+					None => tabrow::Line::said(s, &deck),
+				})
+				.flatten();
 			// Labels and flat faces share block order. The deck already
 			// computed every leaf's card; only floats and sheets need new ones.
 			let extra = !t.pips.is_empty() || !t.sheets.is_empty();
@@ -420,10 +431,11 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 				// Where the tab lists show a second line (rail, side lists), it
 				// leads with what the tab's icons say in words: the state a
 				// glyph's tint and badge alone would leave to guess. With
-				// Settings::tab_activity, what the agent says it is doing takes
-				// the line while it works: the words for the state, and more.
-				sub: if let Some(activity) = activity {
-					activity.to_owned()
+				// Settings::tab_activity, what the program says takes the line:
+				// the words for the state, and more.
+				said: said.is_some(),
+				sub: if let Some(text) = said {
+					text
 				} else {
 					let place = if panes > 1 {
 						stencil_i18n::tr!("core.tabbar.panes", cwd = cwd.as_str(), count = panes)
@@ -435,7 +447,6 @@ fn rows_in(app: &Tern, space: u64, picked: &[u64]) -> Vec<TabRow> {
 						None => place,
 					}
 				},
-				activity: activity.is_some(),
 				panes,
 				on,
 				picked: picked.contains(&t.id),
@@ -463,7 +474,7 @@ pub fn tab_name(
 		.tab
 		.then(|| plugins.tab_title(&crate::plugins::TabInput::of(s, t)))
 		.flatten()
-		.or_else(|| t.name.clone())
+		.or_else(|| s.tab_name(t).map(str::to_owned))
 }
 
 type Buttons = SmallVec<[(u64, NodeId); 16]>;
@@ -714,20 +725,6 @@ pub fn color(ui: &mut Document, root: NodeId, color: Option<TabColor>) {
 	}
 }
 
-/// The platform counts presses, including modified or canceled ones. Only
-/// a completed plain click on this same tab can make this the second press.
-pub(super) fn note_press(app: &mut Tern, tab: u64, ev: &Event) {
-	let second = ev.clicks >= 2
-		&& matches!(app.tabbar.rename_click, Some(RenameClick::Clicked(id)) if id == tab);
-	let plain = ev.button == PointerButton::Primary && ev.mods == Modifiers::default();
-	app.tabbar.rename_click = plain.then_some(RenameClick::Pressed { tab, second });
-}
-
-/// A lifted tab can still click if it never leaves its slot.
-pub(super) const fn reset_rename_click(app: &mut Tern) {
-	app.tabbar.rename_click = None;
-}
-
 /// A press on tab `index`: the middle button closes it; any other
 /// activates it, and the secondary button then opens its menu.
 ///
@@ -737,7 +734,8 @@ pub(super) const fn reset_rename_click(app: &mut Tern) {
 ///
 /// A single press [`Session::holds_press`] (another session's tab, set to
 /// stay) only flashes the tab (its menu would be the current tab's); a
-/// double click switches. Renaming waits for the completed [`click`].
+/// double click switches. A plain double click on any other tab opens its
+/// rename field ([`menus::rename`]).
 ///
 /// [`Session::holds_press`]: crate::session::Session::holds_press
 pub fn tab_press(app: &mut Tern, index: usize, ev: &mut Event) {
@@ -749,12 +747,10 @@ pub fn tab_press(app: &mut Tern, index: usize, ev: &mut Event) {
 		}
 		return;
 	}
-	if app.session.holds_press(index) {
-		reset_rename_click(app);
-		if ev.clicks < 2 {
-			flash(app, ev.current);
-			return;
-		}
+	let holds = app.session.holds_press(index);
+	if ev.clicks < 2 && holds {
+		flash(app, ev.current);
+		return;
 	}
 	let secondary =
 		ev.button == PointerButton::Secondary || (cfg!(target_os = "macos") && ev.mods.secondary);
@@ -776,6 +772,12 @@ pub fn tab_press(app: &mut Tern, index: usize, ev: &mut Event) {
 		return;
 	}
 	select(app, index);
+	if ev.clicks >= 2
+		&& !holds
+		&& !(ev.mods.shift || ev.mods.primary || ev.mods.secondary || ev.mods.alt)
+	{
+		menus::rename(app);
+	}
 }
 
 /// Selects tab `index` for a press on it (the strip, the tab list) or a
@@ -787,32 +789,21 @@ pub(super) fn select(app: &mut Tern, index: usize) {
 	app.render();
 }
 
-/// The strip selects or picks on click; the vertical list already did so
-/// in [`tab_press`]. Both rename only on the second completed plain click.
-pub(super) fn click(app: &mut Tern, tab: u64, list: List, root: NodeId, mods: Modifiers) {
-	let press = app.tabbar.rename_click.take();
-	if list == List::Bar {
-		let Some(index) = app.session.tab_index(tab) else {
+/// A click on tab `index` in the strip: with Shift or ⌘ (Ctrl on PCs) it
+/// picks the tab with others ([`pick`]), else it selects the tab alone; a
+/// plain double click opens its rename field ([`menus::rename`]). A Mac's
+/// ⌃-click opened the tab's menu on the press ([`tab_press`]) and keeps what
+/// that picked.
+pub(super) fn click(app: &mut Tern, index: usize, mods: Modifiers, clicks: u32) {
+	if !(cfg!(target_os = "macos") && mods.secondary) {
+		if pick(app, index, mods) {
 			return;
-		};
-		// A Mac's ⌃-click opened the tab's menu on the press.
-		if !(cfg!(target_os = "macos") && mods.secondary) {
-			if pick(app, index, mods) {
-				return;
-			}
-			app.tabbar.picked.clear();
 		}
-		select(app, index);
+		app.tabbar.picked.clear();
 	}
-	if let Some(RenameClick::Pressed { tab: pressed, second }) = press
-		&& pressed == tab
-		&& mods == Modifiers::default()
-	{
-		if second {
-			menus::rename_tab(app, tab, root);
-		} else {
-			app.tabbar.rename_click = Some(RenameClick::Clicked(tab));
-		}
+	select(app, index);
+	if clicks >= 2 && !(mods.shift || mods.primary || mods.secondary || mods.alt) {
+		menus::rename(app);
 	}
 }
 
@@ -834,6 +825,7 @@ fn pick(app: &mut Tern, index: usize, mods: Modifiers) -> bool {
 	let order: Vec<u64> = s
 		.space_tabs(s.space)
 		.into_iter()
+		.filter(|&i| pickable(app, &s.tabs[i]))
 		.map(|i| s.tabs[i].id)
 		.collect();
 	let (Some(id), Some(active)) = (s.tabs.get(index).map(|t| t.id), s.tab().map(|t| t.id)) else {
@@ -882,12 +874,41 @@ pub fn clear_picked(app: &mut Tern) {
 /// them; else none.
 pub fn picked(app: &Tern) -> Vec<u64> {
 	let mut ids = app.tabbar.picked.clone();
-	retain_picked(&app.session, &mut ids);
+	retain_picked(app, &mut ids);
 	ids
 }
 
-fn retain_picked(s: &Session, ids: &mut Vec<u64>) {
-	ids.retain(|&id| s.tabs.iter().any(|t| t.id == id && t.space == s.space));
+fn pickable(app: &Tern, tab: &crate::session::Tab) -> bool {
+	if tab.space != app.session.space {
+		return false;
+	}
+	if super::vtabs::filtering(app) {
+		return super::vtabs::row(app, tab.id).is_some();
+	}
+	!tab
+		.group
+		.and_then(|id| app.session.group_of(id))
+		.is_some_and(|g| g.collapsed)
+}
+
+/// Reconcile the stored picks with the next sidebar projection, before
+/// its rows replace the previous filter results.
+pub(super) fn retain_visible_picks<'a>(
+	bar: &'a mut Tabbar,
+	s: &Session,
+	visible: impl Fn(u64) -> bool,
+) -> &'a [u64] {
+	bar.picked.retain(|&id| visible(id));
+	require_active_pick(s, &mut bar.picked);
+	&bar.picked
+}
+
+fn retain_picked(app: &Tern, ids: &mut Vec<u64>) {
+	ids.retain(|&id| app.session.tab_by_id(id).is_some_and(|t| pickable(app, t)));
+	require_active_pick(&app.session, ids);
+}
+
+fn require_active_pick(s: &Session, ids: &mut Vec<u64>) {
 	if ids.len() < 2 || !s.tab().is_some_and(|t| ids.contains(&t.id)) {
 		ids.clear();
 	}
@@ -1024,6 +1045,9 @@ pub fn mount(app: &mut Tern) {
 					<button class="icon-btn tn-files-t" title={super::files::toggle_title(files)} aria-label={stencil_i18n::tr!("core.tabbar.files")}
 						aria-pressed={if files { "true" } else { "false" }}
 						on:click={|doc, _| super::defer(doc, |app| Command::Files.run(app))}><i:files/></button>
+					<button class="icon-btn tn-insp-t" title={stencil_i18n::tr!("core.inspector_dock.hide")}
+						aria-label={stencil_i18n::tr!("core.inspector_dock.hide")} aria-pressed="true"
+						on:click={|doc, _| super::defer(doc, |app| Command::AgentInspector.run(app))}><i:dock-right/></button>
 					<button class="icon-btn" title={Command::SplitRight.title()} aria-label={stencil_i18n::tr!("core.tabbar.split_right")}
 						on:click={|doc, _| super::defer(doc, |app| Command::SplitRight.run(app))}><i:split/></button>
 					<button class="icon-btn" title={Command::SplitDown.title()} aria-label={stencil_i18n::tr!("core.tabbar.split_down")}
@@ -1066,7 +1090,7 @@ pub fn mount(app: &mut Tern) {
 	// select it (`strip_key`).
 	stencil_kit::Tabs::attach_manual(ui, tabs, &stencil_i18n::tr!("core.tabbar.tabs"));
 	ui.on_event(tabs, EventKind::KeyDown, strip_key);
-	ui.on_event(tabs, EventKind::Wheel, sideways);
+	stencil_kit::scroll::wheel_sideways(ui, tabs, |_, _| true);
 	// Settings' click-away scrim ends at the stage. A press on the dock is
 	// outside the sheet too, except on the gear whose own click toggles it.
 	ui.on_capture_event(bar, EventKind::PointerDown, |doc, ev| {
@@ -1148,16 +1172,6 @@ pub fn keyed_on_chrome(app: &mut Tern) -> bool {
 	app.ui.matches(f, ":focus-visible")
 		&& app.ui.closest(f, CHROME).is_some()
 		&& app.ui.rect(f).raw().w > 0.0
-}
-
-/// A wheel over a strip whose tabs overflow it sideways scrolls it sideways
-/// with its vertical travel too (a mouse wheel, a Magic Mouse, a trackpad
-/// swiping up or down), as browsers' tab strips do.
-fn sideways(doc: &mut Document, ev: &mut Event) {
-	let d = ev.delta;
-	if d.y != 0.0 && doc.user_scrollable(ev.current)[0] {
-		ev.delta = stencil_ui::gfx::Vec2::new(d.x + d.y, 0.0);
-	}
 }
 
 /// The strip's own keys beside its arrows (`focus::roving`): ↵ / Space go
@@ -1308,25 +1322,45 @@ fn live_strip_items(app: &Tern) -> Vec<(StripKey, NodeId)> {
 
 /// Syncs the tabs and the widget bar.
 pub fn sync(app: &mut Tern) {
+	sync_for(app, Change::Full);
+}
+
+fn sync_for(app: &mut Tern, change: Change) {
 	let _span = tracing::trace_span!("tabbar_sync").entered();
 	sync_find(app);
 	sync_prefs(app);
 	// Picked tabs that no longer hold (closed, another tab or session
 	// active) are dropped for good.
-	retain_picked(&app.session, &mut app.tabbar.picked);
-	let rows = rows_in(app, app.session.space, &app.tabbar.picked);
+	let mut picks = std::mem::take(&mut app.tabbar.picked);
+	retain_picked(app, &mut picks);
+	app.tabbar.picked = picks;
+	let live: Buttons = buttons(app).collect();
+	// A status record or a step a tab's line reads changing is state
+	// ([`Session::poll`]). After output alone the painted lines hold: reading
+	// them again would take every pane's screen from its parser.
+	let painted: &[(u64, NodeId)] = match change {
+		Change::Full => &[],
+		Change::Screens => &live,
+	};
+	let rows = rows_in(app, app.session.space, &app.tabbar.picked, painted);
 	let items = strip_items(&app.session, &rows);
 	let live_items = live_strip_items(app);
-	let live: Buttons = buttons(app).collect();
 	let active = live
 		.iter()
 		.copied()
 		.find(|&(_, root)| app.ui.has_class(root, "on"));
+	let previous = active.map(|(id, _)| StripKey::Tab(id)).or_else(|| {
+		live_items.iter().find_map(|&(key, node)| {
+			(app.ui.has_class(node, "collapsed") && app.ui.has_class(node, "has-active"))
+				.then_some(key)
+		})
+	});
 	let visible_active = items.iter().find_map(|item| match item {
-		StripItem::Tab(i) if rows[*i].on => Some(rows[*i].id),
+		StripItem::Tab(i) if rows[*i].on => Some(item.key(&rows)),
+		StripItem::Group(g) if g.collapsed && g.has_active => Some(item.key(&rows)),
 		_ => None,
 	});
-	let selected = active.map(|(id, _)| id) != visible_active;
+	let selected = previous != visible_active;
 	let same = live_items.len() == items.len()
 		&& live_items
 			.iter()
@@ -1386,7 +1420,16 @@ pub fn follow(app: &mut Tern) {
 		Some(Reveal::Reflow(before)) => app.ui.layout_revision(app.tabbar.tabs) != before,
 		None => false,
 	};
-	if reveal && let Some(root) = active_root(app) {
+	if reveal
+		&& let Some(root) = active_root(app).or_else(|| {
+			app.ui
+				.children(app.tabbar.tabs)
+				.iter()
+				.copied()
+				.find(|&node| {
+					app.ui.has_class(node, "collapsed") && app.ui.has_class(node, "has-active")
+				})
+		}) {
 		app.ui
 			.scroll_into_view(root, stencil_ui::ScrollBlock::Nearest);
 	}
@@ -1548,12 +1591,12 @@ fn patch_tab(doc: &mut Document, node: NodeId, rows: &[TabRow], i: usize) {
 		in_group: row.group.is_some(),
 		nth:      Some(i),
 		content:  tabrow::Content::Bar {
-			faces:    &row.faces,
-			sub:      &row.sub,
-			activity: row.activity,
-			post:     i > 0 && rows[i - 1].on,
-			peer:     row.peer,
-			headed:   row.headed,
+			faces:  &row.faces,
+			sub:    &row.sub,
+			said:   row.said,
+			post:   i > 0 && rows[i - 1].on,
+			peer:   row.peer,
+			headed: row.headed,
 		},
 	});
 }
@@ -2632,7 +2675,7 @@ pub(super) fn end_motion(app: &mut Tern) {
 mod tests {
 	use std::path::PathBuf;
 
-	use stencil_ui::{InputEvent, Modifiers, Pointer};
+	use stencil_ui::{InputEvent, Modifiers, Pointer, ScrollPhase};
 
 	use super::*;
 	use crate::settings::Settings;
@@ -2688,6 +2731,34 @@ mod tests {
 			bar > 0.0 && app.ui.rect(stage).raw().y >= bar,
 			"the terminal starts under the lights"
 		);
+	}
+	/// Float with Side tabs has no pill, so typing never moves the terminal:
+	/// it runs to the window's top, or with the tabs auto-hidden starts under
+	/// the window's controls, which nothing else keeps it clear of.
+	#[test]
+	fn side_tabs_keep_the_float_terminal_still_while_typing() {
+		let settings = Settings {
+			layout: Layout::Float,
+			tabs: crate::settings::TabOrientation::Vertical,
+			tabs_autohide: true,
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let stage = app.stage.root();
+		assert_eq!(app.ui.rect(stage).raw().y, 0.0, "without controls the terminal runs to the top");
+		typed(&mut app);
+		app.ui.update(2000.0);
+		assert_eq!(app.ui.rect(stage).raw().y, 0.0, "typing leaves it there");
+		super::super::csd::force(&mut app, stencil_kit::chrome::controls::Controls::Lights);
+		app.ui.update(3000.0);
+		let under = app.ui.rect(stage).raw().y;
+		assert!(under > 0.0, "the terminal starts under the lights");
+		set_typing(&mut app, false);
+		app.ui.update(4000.0);
+		assert_eq!(app.ui.rect(stage).raw().y, under, "the pointer's return leaves it there");
 	}
 
 	/// Selecting another tab flows the fill on the shared layout motion: it
@@ -2781,6 +2852,47 @@ mod tests {
 			view.x <= tab.x + 0.5 && tab.x + tab.w <= view.x + view.w + 0.5,
 			"the view covers the tab the fill lands on: {view:?} {tab:?}"
 		);
+	}
+
+	#[test]
+	fn collapsed_groups_reveal_the_selection_and_exclude_hidden_picks() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(640.0, 400.0, 1.0);
+		for _ in 0..12 {
+			app.session.new_tab();
+		}
+		let ids: Vec<_> = app.session.tabs.iter().map(|t| t.id).collect();
+		let last = ids.len() - 1;
+		let middle = app
+			.session
+			.create_group(&ids[1..3], "Hidden".into(), None)
+			.unwrap();
+		app.session.select_tab(0);
+		let shift = Modifiers { shift: true, ..Modifiers::default() };
+		assert!(pick(&mut app, 3, shift));
+		app.session.set_group_collapsed(middle, true);
+		assert_eq!(picked(&app), [ids[0], ids[3]]);
+		assert!(pick(&mut app, 3, shift));
+		assert_eq!(picked(&app), [ids[0], ids[3]]);
+		for &id in &[ids[0], ids[last]] {
+			let group = app
+				.session
+				.create_group(&[id], "A collapsed group".into(), None)
+				.unwrap();
+			app.session.set_group_collapsed(group, true);
+		}
+		app.render();
+		app.ui.update(1000.0);
+		follow(&mut app);
+		assert!(picked(&app).is_empty());
+		select(&mut app, last);
+		app.ui.update(2000.0);
+		follow(&mut app);
+		app.ui.update(3000.0);
+		let head = anchor(&app);
+		assert!(app.ui.has_class(head, "collapsed"));
+		assert!(app.ui.node(app.tabbar.tabs).scroll.x > 0.0);
+		assert!(active_shows(&app, head));
 	}
 
 	#[test]
@@ -3007,166 +3119,30 @@ mod tests {
 	}
 
 	fn primary_click(app: &mut Tern, node: NodeId, clicks: u32) {
-		let pos = app.ui.rect(node).raw().center();
-		click_at(app, pos, clicks, Modifiers::default());
+		let Vec2 { x, y } = app.ui.rect(node).raw().center();
+		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
+		app.ui
+			.handle_input(InputEvent::PointerDown { x, y, button, clicks, pointer, mods });
+		app.drain_deferred();
+		app.ui
+			.handle_input(InputEvent::PointerUp { x, y, button, pointer, mods });
+		app.drain_deferred();
+		app.render();
 	}
 
-	fn tabs(settings: Settings) -> Tern {
-		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
+	/// Double-clicking a tab in the strip opens the inline rename popover.
+	#[test]
+	fn double_clicking_a_tab_opens_rename_popover() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
 		app.ui.set_viewport(1024.0, 600.0, 1.0);
-		app.session.new_tab();
 		app.render();
 		app.ui.update(1000.0);
-		app
-	}
-
-	fn press_at(app: &mut Tern, pos: Vec2, clicks: u32, mods: Modifiers) {
-		app.ui.handle_input(InputEvent::PointerDown {
-			x: pos.x,
-			y: pos.y,
-			button: PointerButton::Primary,
-			clicks,
-			pointer: Pointer::MOUSE,
-			mods,
-		});
-		app.drain_deferred();
-	}
-
-	fn release_at(app: &mut Tern, pos: Vec2, mods: Modifiers) {
-		app.ui.handle_input(InputEvent::PointerUp {
-			x: pos.x,
-			y: pos.y,
-			button: PointerButton::Primary,
-			pointer: Pointer::MOUSE,
-			mods,
-		});
-		app.drain_deferred();
-		app.render();
-	}
-
-	fn click_at(app: &mut Tern, pos: Vec2, clicks: u32, mods: Modifiers) {
-		press_at(app, pos, clicks, mods);
-		release_at(app, pos, mods);
-	}
-
-	#[test]
-	fn double_clicking_an_inactive_tab_renames_that_tab() {
-		let mut app = tabs(Settings::default());
-		let active = app.session.nav.active;
-		let other = 1 - active;
-		let node = button(&app, app.session.tabs[other].id).expect("inactive tab");
-		let pos = app.ui.rect(node).raw().center();
-		let mods = Modifiers::default();
-		click_at(&mut app, pos, 1, mods);
-		assert_eq!(app.session.nav.active, other);
-		assert!(!menus::editing(&app), "one click only selects");
-		click_at(&mut app, pos, 2, mods);
+		let id = app.session.tabs[0].id;
+		let node = button(&app, id).expect("tab button");
+		primary_click(&mut app, node, 1);
+		assert!(!menus::editing(&app));
+		primary_click(&mut app, node, 2);
 		assert!(menus::editing(&app), "double click opens the rename field");
-		app.ui.handle_input(InputEvent::Text("api".to_owned()));
-		app.drain_deferred();
-		app.ui.handle_input(InputEvent::KeyDown {
-			key: Key::Enter,
-			mods,
-			repeat: false,
-			physical: Default::default(),
-		});
-		app.drain_deferred();
-		assert!(!menus::editing(&app));
-		assert_eq!(app.session.tabs[other].name.as_deref(), Some("api"));
-		assert_eq!(app.session.tabs[active].name, None);
-	}
-
-	#[test]
-	fn rename_needs_two_plain_clicks_on_the_same_tab() {
-		let mut app = tabs(Settings::default());
-		let [a, b] = [0, 1].map(|i| {
-			let node = button(&app, app.session.tabs[i].id).expect("tab");
-			app.ui.rect(node).raw().center()
-		});
-		let plain = Modifiers::default();
-		let shift = Modifiers { shift: true, ..plain };
-		click_at(&mut app, a, 1, shift);
-		click_at(&mut app, a, 2, plain);
-		assert!(!menus::editing(&app), "the first click was modified");
-		click_at(&mut app, a, 1, plain);
-		click_at(&mut app, b, 2, plain);
-		assert!(!menus::editing(&app), "the first click was on a different tab");
-		click_at(&mut app, b, 1, plain);
-		press_at(&mut app, b, 2, shift);
-		release_at(&mut app, b, plain);
-		assert!(!menus::editing(&app), "Shift was held on the second press");
-	}
-
-	#[test]
-	fn dragging_or_canceling_a_second_vertical_press_does_not_rename() {
-		use crate::{settings::TabOrientation, view::vtabs};
-
-		let mut app = tabs(Settings { tabs: TabOrientation::Vertical, ..Settings::default() });
-		let id = app.session.tabs[0].id;
-		let row = vtabs::row(&app, id).expect("first row");
-		let pos = app.ui.rect(row).raw().center();
-		let mods = Modifiers::default();
-		let pointer = Pointer::MOUSE;
-		click_at(&mut app, pos, 1, mods);
-		assert!(!menus::editing(&app));
-		press_at(&mut app, pos, 2, mods);
-		assert!(!menus::editing(&app), "the second press may still be canceled");
-		app.ui
-			.handle_input(InputEvent::PointerCancel { id: pointer.id });
-		app.drain_deferred();
-		assert!(!menus::editing(&app));
-
-		// A short drag that returns to the same slot still sends Click.
-		click_at(&mut app, pos, 1, mods);
-		press_at(&mut app, pos, 2, mods);
-		for y in [pos.y + 6.0, pos.y] {
-			app.ui
-				.handle_input(InputEvent::PointerMove { x: pos.x, y, pointer, mods });
-			app.drain_deferred();
-		}
-		release_at(&mut app, pos, mods);
-		assert!(!menus::editing(&app), "lifting without reordering does not rename");
-
-		click_at(&mut app, pos, 1, mods);
-		press_at(&mut app, pos, 2, mods);
-		let next = vtabs::row(&app, app.session.tabs[1].id).expect("second row");
-		let to = app.ui.rect(next).raw().center();
-		app.ui
-			.handle_input(InputEvent::PointerMove { x: to.x, y: to.y, pointer, mods });
-		app.drain_deferred();
-		release_at(&mut app, to, mods);
-		assert_eq!(app.session.tabs[1].id, id, "the drag reordered the tabs");
-		assert!(!menus::editing(&app), "dragging does not rename");
-	}
-
-	#[test]
-	fn double_clicking_a_vertical_tab_with_stay_only_switches_sessions() {
-		use crate::{
-			settings::{CrossSessionClick, TabOrientation},
-			view::vtabs,
-		};
-
-		let settings = Settings {
-			tabs: TabOrientation::Vertical,
-			cross_session_click: CrossSessionClick::Stay,
-			..Settings::default()
-		};
-		let mut app = Tern::new(Session::new(settings, PathBuf::from("/tmp"), true));
-		app.ui.set_viewport(1024.0, 600.0, 1.0);
-		let first = app.session.space;
-		let id = app.session.tabs[0].id;
-		let other = app.session.new_space(Some("other".to_owned()));
-		app.render();
-		app.ui.update(1000.0);
-		let row = vtabs::row(&app, id).expect("other session's row");
-		let pos = app.ui.rect(row).raw().center();
-		let mods = Modifiers::default();
-		click_at(&mut app, pos, 1, mods);
-		assert_eq!(app.session.space, other);
-		assert!(!menus::editing(&app));
-		click_at(&mut app, pos, 2, mods);
-		assert_eq!(app.session.space, first);
-		assert!(!menus::editing(&app), "switching sessions must not focus rename");
 	}
 
 	/// A tab group renders a header, inherits its color onto uncolored member
@@ -3255,5 +3231,60 @@ mod tests {
 		commit_name(&mut app, "Reviews");
 		assert_eq!(app.session.group_of(gid).unwrap().name, "Reviews");
 		assert_eq!(vtabs::row(&app, id), Some(member));
+	}
+
+	/// A wheel scrolls tabs that overflow with its vertical travel, but a
+	/// diagonal swipe goes the way its horizontal travel does.
+	#[test]
+	fn a_wheel_scrolls_overflowing_tabs_the_way_it_goes_sideways() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(700.0, 600.0, 1.0);
+		for _ in 0..30 {
+			app.session.new_tab();
+		}
+		app.render();
+		let mut now = 1000.0;
+		app.ui.update(now);
+		let tabs = app.tabbar.tabs;
+		assert!(app.ui.user_scrollable(tabs)[0], "the tabs overflow");
+		let c = app.ui.rect(tabs).raw().center();
+		let mut wheel = |dx, dy, precise| {
+			let phase = if precise {
+				ScrollPhase::Began
+			} else {
+				ScrollPhase::None
+			};
+			app.ui.handle_input(InputEvent::Wheel {
+				x: c.x,
+				y: c.y,
+				dx,
+				dy,
+				precise,
+				phase,
+				momentum: ScrollPhase::None,
+				mods: Modifiers::default(),
+			});
+			for _ in 0..40 {
+				now += 16.0;
+				app.ui.update(now);
+			}
+			app.ui.node(tabs).scroll.x
+		};
+		wheel(-1e5, 0.0, true);
+		let mut at = wheel(300.0, 0.0, true);
+		for precise in [false, true] {
+			for (dx, dy, by) in [
+				(40.0, 0.0, 40.0),
+				(0.0, 40.0, 40.0),
+				(0.0, -40.0, -40.0),
+				(40.0, -40.0, 40.0),
+				(-40.0, 60.0, -40.0),
+				(40.0, 40.0, 40.0),
+			] {
+				let to = wheel(dx, dy, precise);
+				assert!((to - at - by).abs() < 1.0, "({dx}, {dy}), precise {precise}: {at} to {to}");
+				at = to;
+			}
+		}
 	}
 }

@@ -29,9 +29,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 pub use shell::{
 	ACP_ENV, AgentPlacement, BlockKind, COMPLETE_ENV, ENV_CAPTURE_ENV, EXE_ENV, FocusEdge,
-	LENSES_ENV, MiddlePaste, NewBlocks, PasteSettings, Permission, PointerShape, Scrollbar,
-	SplitDir, TabDir, acp_var, localized_prompt_style_label, pane_vars, prompt_segment_names,
-	prompt_style_label, start_folder_in,
+	LENSES_ENV, LENSES_OFF_ENV, MiddlePaste, NewBlocks, PasteSettings, Permission, PointerShape,
+	RightClick, Scrollbar, SplitDir, TabDir, acp_var, localized_prompt_style_label, pane_vars,
+	prompt_segment_names, prompt_style_label, start_folder_in,
 };
 use stencil_i18n::LanguagePref;
 use stencil_kit::cell::CellAdjust;
@@ -44,8 +44,8 @@ use stencil_window::{RenderOptions, grammar::Grammar};
 use tern_surface::{Chat, ChatWidth, view::TAB_WIDTH};
 pub(crate) use theme::Adjustment;
 pub use theme::{
-	ColorAdjustments, ComposerText, CursorSettings, Density, DiffLayout, Headings, MarkdownColors,
-	Material, ReduceMotion, Ripples, ThemePref,
+	BackgroundSettings, BackgroundSource, ColorAdjustments, ComposerText, CursorSettings, Density,
+	DiffLayout, Headings, MarkdownColors, Material, ReduceMotion, Ripples, ThemePref,
 };
 
 /// The settings file name inside [`config_dir`].
@@ -72,6 +72,12 @@ pub const WEIGHT_RANGE: (u16, u16) = (100, 900);
 
 /// What agent blocks run by default.
 pub const DEFAULT_AGENT: &str = "omp";
+
+/// Smallest and largest slideshow intervals in seconds.
+pub const BACKGROUND_INTERVAL_RANGE: (u32, u32) = (1, 86_400);
+
+/// Smallest and largest slideshow crossfade durations in milliseconds.
+pub const BACKGROUND_FADE_MS_RANGE: (u32, u32) = (100, 10_000);
 
 /// The default background opacity (%): the baked profile's
 /// `background-opacity = 0.6` ([`crate::profile`]).
@@ -124,11 +130,25 @@ pub const DEFAULT_PREFS_WIDTH: u16 = 440;
 /// The narrowest a program's settings sheet docks (px).
 pub const MIN_PREFS_WIDTH: u16 = 360;
 
+/// The Agent Inspector's default width (px; [`Settings::inspector_width`]).
+pub const DEFAULT_INSPECTOR_WIDTH: u16 = 300;
+
+/// The narrowest and widest Agent Inspector (px; the view also keeps the
+/// chat beside it at least [`MIN_INSPECTOR_CHAT`] wide, else folds it).
+pub const INSPECTOR_WIDTH_RANGE: (u16, u16) = (272, 520);
+
+/// The narrowest the omp chat beside the Agent Inspector gets (px): a
+/// narrower one folds the inspector away until the chat has room again.
+pub const MIN_INSPECTOR_CHAT: u16 = 460;
+
 /// Smallest and largest [`Settings::park_pile_size`] (times its own size).
 pub const PARK_PILE_SIZE_RANGE: (f32, f32) = (0.5, 2.0);
 
 /// Most frames [`Settings::frames_queued`] lets the GPU queue.
 pub const MAX_FRAMES_QUEUED: u8 = 3;
+
+/// Largest [`Settings::relayout_on_close`] threshold (panes).
+pub const MAX_RELAYOUT_ON_CLOSE: u8 = 12;
 
 /// Longest [`CursorSettings::glide`] (ms).
 pub const MAX_CURSOR_GLIDE: u16 = 240;
@@ -305,8 +325,8 @@ pub struct SavedGpu {
 	pub opengl:   bool,
 }
 
-/// Which click opens a link (a URL in terminal output, a link on a program
-/// surface). ⌘-click always does.
+/// Which click opens a link (a URL or a file path in terminal output, a link
+/// on a program surface). ⌘-click always does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkClick {
 	/// A click on its own: a drag still selects, ⇧-click extends a
@@ -487,16 +507,23 @@ pub struct Settings {
 	/// Color adjustments applied to the window after drawing its contents.
 	#[section]
 	pub color_adjustments:       ColorAdjustments,
+	/// An image, GIF, video or slideshow behind terminal text on desktop.
+	#[section]
+	pub background:              BackgroundSettings,
 	/// Finishing a selection copies it.
 	pub copy_on_select:          bool,
 	/// Whether a middle click pastes the primary selection (Linux).
 	pub middle_paste:            MiddlePaste = MiddlePaste::Desktop,
+	/// What a plain right-click in a terminal does (Windows).
+	pub right_click:             RightClick = RightClick::Paste,
 	/// Eased mouse-wheel steps in terminals, editors and lists; off,
 	/// scrolling is immediate and terminals use whole rows.
 	pub smooth_scroll:           bool = true,
 	/// Scrolling rubber-bands past the ends (terminal grids, file blocks,
 	/// editors, lists); off, it stops dead there.
 	pub overscroll:              bool = true,
+	/// Two fingers swiping left or right hide or show side tabs.
+	pub sidebar_swipes:          bool = true,
 	/// Three fingers swiping on the trackpad open the tab peek and Mission
 	/// Control, switch tabs and dismiss banners; off, Tern ignores them.
 	pub three_finger_swipes:     bool = true,
@@ -609,6 +636,21 @@ pub struct Settings {
 	/// [`Settings::font_family_italic`] are; empty draws the Font
 	/// families' bold italic (not the bold or italic font's).
 	pub font_family_bold_italic: String,
+	/// Whether bold text draws bold (Settings › Appearance › Bold font's
+	/// switch); off, it draws as regular text, in its own color still. Each
+	/// style is on its own: bold italic text has
+	/// [`Settings::font_style_bold_italic`].
+	pub font_style_bold:         bool = true,
+	/// Whether italic text draws italic (Settings › Appearance › Italic
+	/// font's switch); off, it draws as regular text.
+	pub font_style_italic:       bool = true,
+	/// Whether bold italic text draws bold italic (Settings › Appearance ›
+	/// Bold italic font's switch); off, it draws as regular text.
+	pub font_style_bold_italic:  bool = true,
+	/// Whether the grid slants italic text whose font has no italic
+	/// (Settings › Appearance › Synthetic italics); off, it stays upright.
+	/// Bold is never synthesized.
+	pub font_synthetic_style:    bool = true,
 	/// The grid's text weight (within [`WEIGHT_RANGE`]); bold draws
 	/// heavier ([`stencil_termview`] derives it).
 	pub font_weight:             u16 = DEFAULT_WEIGHT,
@@ -678,7 +720,8 @@ pub struct Settings {
 	pub tabs_autohide:           bool,
 	/// The side tab column can be resized by dragging its right edge
 	/// (Settings › Appearance › Resizable side tabs): `view::sidebar`.
-	pub tabs_resizable:          bool,
+	/// On by default.
+	pub tabs_resizable:          bool = true,
 	/// Custom width of the side tab column (vertical tabs or the Rail
 	/// layout's left column, CSS px at the frame's zoom,
 	/// [`MIN_TABS_WIDTH`]–[`MAX_TABS_WIDTH`]). `None` uses the layout's
@@ -694,11 +737,12 @@ pub struct Settings {
 	/// across sessions). Tabs along the top keep the current session's
 	/// numbers: [`Session::numbered_tabs`](crate::session::Session).
 	pub global_tab_numbers:      bool,
-	/// A tab says, under its name, what its agent is doing: the focused
-	/// pane's program status message (OSC 7501 `msg`) while it works or
-	/// waits on you (Settings › Appearance › Show agent activity in tabs).
-	/// Side tabs and the Rail layout's tabs show it: `view::vtabs`,
-	/// `view::tabbar`.
+	/// A tab says, under its name, what its agent does: the program status
+	/// message (OSC 7501 `msg`) of its most pressing pane, the step over its
+	/// chat's composer while it works without one, else that state in words,
+	/// while it works, waits on you, failed or finished unseen (Settings ›
+	/// Appearance › Show agent activity in tabs). Side tabs and the Rail
+	/// layout's tabs show it: `view::tabrow::Line`.
 	pub tab_activity:            bool,
 	/// What moving focus further towards the tab's edge does (Settings ›
 	/// General › At the edge of a tab): stay, go on to the previous or next
@@ -801,6 +845,10 @@ pub struct Settings {
 	/// Built-in lens ids (`git.log`, `tern_lens::FAMILIES`) that stay off
 	/// while [`Self::command_lenses`] is on: their commands print cells.
 	pub lenses_disabled:         Vec<String>,
+	/// Every shell command and its output reads as one block: a line divides
+	/// it from the next, and under the pointer it shows how it ended and
+	/// copies or folds. Lens blocks keep their own toolbar. Off by default.
+	pub command_blocks:          bool,
 	/// A finished shell command's output longer than this many lines folds
 	/// to its first and last lines, and one command keeps this many lines
 	/// or an eighth of the scrollback, whichever is more (default
@@ -872,6 +920,12 @@ pub struct Settings {
 	/// feature out and omp shows them as before the tray, as counts over
 	/// the composer. Running sessions follow at once. On by default.
 	pub agents_tray:             bool = true,
+	/// The Agent Inspector: a column at the stage's right edge beside omp's
+	/// chat showing its subagents and their state (`view::inspector`),
+	/// while the focused pane is an omp chat with the tray and the window
+	/// has room (Settings › Appearance › Programs › Agent Inspector, the
+	/// palette's Show Agent Inspector). Off by default.
+	pub agent_inspector:         bool,
 	/// omp's composer stays open while its pane is not the one being typed
 	/// in; off (the default), it folds to one row.
 	pub keep_composer_open:      bool,
@@ -942,6 +996,10 @@ pub struct Settings {
 	/// Place new blocks): where the tab has room, or always right of or
 	/// below it (`Session::placement`).
 	pub new_splits:              SplitDir,
+	/// Re-arranges a tab's remaining blocks into an even layout
+	/// ([`crate::layout::Node::relayout`]) when closing a block leaves fewer
+	/// than this many (0: never; Settings › General › Relayout on close).
+	pub relayout_on_close:       u8,
 	/// Where New agent block opens the agent.
 	pub agent_placement:         AgentPlacement,
 	/// What a press on another session's tab does.
@@ -1030,6 +1088,10 @@ pub struct Settings {
 	/// its pane (px, at least [`MIN_PREFS_WIDTH`]; the pane also keeps it
 	/// within its own width).
 	pub prefs_width:             u16 = DEFAULT_PREFS_WIDTH,
+	/// How wide the Agent Inspector stands (px,
+	/// [`INSPECTOR_WIDTH_RANGE`]); kept while the window is too narrow to
+	/// show it that wide, so it comes back as it was.
+	pub inspector_width:         u16 = DEFAULT_INSPECTOR_WIDTH,
 	/// Where the parked panes' pile rests on the stage's bottom edge: its
 	/// center as a share of the stage's width (0.5, the middle), set by
 	/// sliding a card of the pile sideways (`view::park`).
@@ -1240,7 +1302,8 @@ impl FilesSort {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FileTreeSettings {
-	/// The pane shows.
+	/// A new window shows the pane: as a window last showed or hid its own
+	/// ([`Session::files_open`](crate::session::Session::files_open)).
 	pub open:           bool,
 	/// Its width (px, [`MIN_TREE_WIDTH`]–[`MAX_TREE_WIDTH`]).
 	pub width:          u16 = DEFAULT_TREE_WIDTH,
@@ -1262,8 +1325,9 @@ pub struct FileTreeSettings {
 	/// selects it, and a double click or Space glimpses it.
 	pub preview_click:  bool = true,
 	/// In a git checkout the views (Files, Changes, Branches & tags) show as
-	/// one-click tabs in the title bar over the pane where it has room
-	/// (`view::files::band`); off, they drop out of the header's title.
+	/// one-click tabs in the title bar over the pane, or with Side tabs in
+	/// the pane's header, where there is room (`view::files::band`); without
+	/// room, or off, they drop out of the header's title.
 	pub view_tabs:      bool = true,
 }
 
@@ -1730,6 +1794,15 @@ impl Settings {
 			let value = adjustment.field(&mut settings.color_adjustments);
 			*value = (*value).clamp(min, max);
 		}
+		settings.background.opacity = settings.background.opacity.min(100);
+		settings.background.interval = settings
+			.background
+			.interval
+			.clamp(BACKGROUND_INTERVAL_RANGE.0, BACKGROUND_INTERVAL_RANGE.1);
+		settings.background.fade_ms = settings
+			.background
+			.fade_ms
+			.clamp(BACKGROUND_FADE_MS_RANGE.0, BACKGROUND_FADE_MS_RANGE.1);
 		settings.opacity = settings.opacity.min(100);
 		settings.pane_opacity = settings.pane_opacity.map(|o| o.min(100));
 		settings.blur = settings.blur.min(MAX_BLUR);
@@ -1740,6 +1813,9 @@ impl Settings {
 		settings.padding_x = settings.padding_x.min(MAX_PADDING);
 		settings.padding_y = settings.padding_y.min(MAX_PADDING);
 		settings.prefs_width = settings.prefs_width.max(MIN_PREFS_WIDTH);
+		settings.inspector_width = settings
+			.inspector_width
+			.clamp(INSPECTOR_WIDTH_RANGE.0, INSPECTOR_WIDTH_RANGE.1);
 		settings.park_pile = if settings.park_pile.is_finite() {
 			settings.park_pile.clamp(0.0, 1.0)
 		} else {
@@ -1760,6 +1836,7 @@ impl Settings {
 			.tabs_width
 			.map(|px| px.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH));
 		settings.frames_queued = settings.frames_queued.clamp(1, MAX_FRAMES_QUEUED);
+		settings.relayout_on_close = settings.relayout_on_close.min(MAX_RELAYOUT_ON_CLOSE);
 		settings.scroll_speed = settings
 			.scroll_speed
 			.clamp(SCROLL_SPEED_RANGE.0, SCROLL_SPEED_RANGE.1);
@@ -2079,10 +2156,10 @@ pub const MAX_HIBERNATE_RSS_MB: u32 = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HibernateSettings {
-	/// Experimental opt-in: off, no pane goes to sleep, by idling, on a
-	/// daemon restart or when asked; sleeping panes still wake.
+	/// Off, no pane goes to sleep, by idling, on a daemon restart or when
+	/// asked; sleeping panes still wake.
 	#[side(host)]
-	pub enabled:              bool = false,
+	pub enabled:              bool = true,
 	/// Minutes a hidden pane idles before it hibernates (0: never).
 	#[side(host)]
 	pub idle_minutes:         u32 = 15,
@@ -2103,6 +2180,11 @@ pub struct HibernateSettings {
 }
 
 impl HibernateSettings {
+	/// Whether the host can verify the foreground job before and after sleep.
+	pub(crate) fn supported_on(os: &str) -> bool {
+		matches!(os, "macos" | "linux")
+	}
+
 	/// Keeps values in range: nonzero idle waits last at least a minute and at
 	/// most [`MAX_HIBERNATE_IDLE_MINUTES`].
 	pub fn clamp(&mut self) {

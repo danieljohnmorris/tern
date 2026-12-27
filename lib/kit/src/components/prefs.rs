@@ -25,8 +25,8 @@
 //! [`segmented`], [`keys`] (a command's shortcuts, to
 //! remove, record — a chord, a sequence of them, or a modifier's taps — or
 //! reset) or any control the app mounts into [`row`]'s slot (the bare
-//! [`text_input`] and [`stepper_input`] among them). Every change
-//! lands in the app's settings and goes through its persistence hook
+//! [`text_input`], [`stepper_input`] and [`switch_input`] among them). Every
+//! change lands in the app's settings and goes through its persistence hook
 //! ([`PrefsModel::save_settings`]): discrete controls save at once, text
 //! fields shortly after the last keystroke ([`save_soon`]).
 //!
@@ -1325,7 +1325,7 @@ fn localize(doc: &mut Document, root: NodeId) {
 	}
 	if let Some(search) = search {
 		let label = stencil_i18n::tr!("prefs.search");
-		doc.set_attr(search.input, "title", format!("{label}  ⌘F"));
+		doc.set_attr(search.input, "title", format!("{label}  {}", super::primary_chord("F")));
 		doc.set_attr(search.input, "placeholder", label.clone());
 		doc.set_attr(search.input, "aria-label", label);
 		if let Some(clear) = search.clear {
@@ -2048,17 +2048,23 @@ fn stop_of(doc: &Document, stops: &[NodeId], node: NodeId) -> Option<usize> {
 		.position(|&s| s == node || doc.ancestors(node).any(|a| a == s))
 }
 
-/// Focuses stop `stop`: the stop itself when it [`holds`] focus, else its
-/// first control; the view follows.
+/// Moves focus to a stop (see [`landing`]) and scrolls it into view.
 fn land(doc: &mut Document, stop: NodeId) {
+	if let Some(target) = landing(doc, stop) {
+		focus::focus_doc(doc, target);
+	}
+}
+
+/// Where focus goes when it moves to a stop. A row takes focus itself (it
+/// is made focusable first); any other stop passes it to its first control.
+fn landing(doc: &mut Document, stop: NodeId) -> Option<NodeId> {
 	if holds(doc, stop) {
 		if doc.attr(stop, "tabindex").is_none() {
 			doc.set_attr(stop, "tabindex", "-1");
 		}
-		focus::focus_doc(doc, stop);
-	} else if let Some(&first) = doc.tab_stops(stop).first() {
-		focus::focus_doc(doc, first);
+		return Some(stop);
 	}
+	doc.tab_stops(stop).first().copied()
 }
 
 /// Focuses the document's stop `index` (clamped); `false` when it has none.
@@ -2117,10 +2123,16 @@ fn restore(doc: &mut Document, root: NodeId, spot: &Spot) {
 		refocus(doc, root);
 		return;
 	};
-	let control = spot.inner.and_then(|i| doc.tab_stops(stop).get(i).copied());
-	match control {
-		Some(control) => focus::focus_doc(doc, control),
-		None => land(doc, stop),
+	let control = spot
+		.inner
+		.and_then(|i| doc.tab_stops(stop).get(i).copied())
+		.or_else(|| landing(doc, stop));
+	// Without scrolling: the rebuild kept the page's scroll, and the reader
+	// may have scrolled the control out of view since it took focus.
+	// Nor does it select a text field's value, as `focus_doc` would: the
+	// next keystroke edits the value instead of replacing it.
+	if let Some(control) = control {
+		doc.focus(control);
 	}
 }
 
@@ -2135,6 +2147,12 @@ fn find(doc: &Document, root: NodeId, class: &str) -> Option<NodeId> {
 	})
 }
 
+/// The switch `row` is about, which a tap or ⏎ on the row flips: not one
+/// beside another control ([`switch_input`]).
+fn row_switch(doc: &Document, row: NodeId) -> Option<NodeId> {
+	find(doc, row, "pf-sw").filter(|&sw| !doc.has_class(sw, "beside"))
+}
+
 /// ⏎ / Space on stop `stop`: flips its switch, chooses its segmented
 /// control's next option, records its shortcut, presses its only button
 /// (a popup choice, an action), else moves focus to its first control. A
@@ -2143,7 +2161,7 @@ fn activate(doc: &mut Document, stop: NodeId) {
 	if doc.has_class(stop, "off") {
 		return;
 	}
-	let click = if let Some(sw) = find(doc, stop, "pf-sw") {
+	let click = if let Some(sw) = row_switch(doc, stop) {
 		Some(sw)
 	} else if let Some(seg) = find(doc, stop, "pf-seg") {
 		let options: Vec<NodeId> = doc
@@ -2684,7 +2702,10 @@ fn show_matches(doc: &mut Document, root: NodeId) {
 
 /// The query's words, lowercased.
 fn terms(query: &str) -> Vec<String> {
-	query.split_whitespace().map(str::to_lowercase).collect()
+	query
+		.split_whitespace()
+		.map(stencil_i18n::search_key)
+		.collect()
 }
 
 /// Whether `text` contains every term.
@@ -2863,6 +2884,8 @@ fn feel(doc: &mut Document, root: NodeId, feel: Feel) {
 pub type Get<S, T> = fn(&S) -> T;
 /// Writes a setting.
 pub type Set<S, T> = fn(&mut S, T);
+/// The line under a switch for its value.
+pub type Footnote = fn(bool) -> Cow<'static, str>;
 
 /// Builds a titled section (detached), leaving its contents to the caller.
 pub fn section_frame(ui: &mut Document, title: &str) -> NodeId {
@@ -2915,7 +2938,7 @@ pub fn section(doc: &mut Document, prefs: Prefs, title: &str) -> NodeId {
 	let mut heading = NodeId::default();
 	let mut rows = NodeId::default();
 	ui!(patch doc, root =>
-		<section class="pf-sec" data-q={title.to_lowercase()}>
+		<section class="pf-sec" data-q={stencil_i18n::search_key(title)}>
 			<h2 ref={&mut heading} class="pf-sec-t"/>
 			<div ref={&mut rows} class="pf-rows"/>
 		</section>
@@ -2931,7 +2954,15 @@ pub fn section(doc: &mut Document, prefs: Prefs, title: &str) -> NodeId {
 /// the rest a footnote under its group, and a tap anywhere on a row
 /// holding a switch flips it.
 pub fn row(doc: &mut Document, prefs: Prefs, sec: NodeId, label: &str, hint: &str) -> NodeId {
-	searched_row(doc, prefs, sec, label, hint, format!("{label} {hint}").to_lowercase(), &[])
+	searched_row(
+		doc,
+		prefs,
+		sec,
+		label,
+		hint,
+		stencil_i18n::search_key(&format!("{label} {hint}")),
+		&[],
+	)
 }
 
 /// A [`row`] whose search text is `q` (lowercase) and which carries
@@ -3044,7 +3075,7 @@ fn footnote(doc: &mut Document, rows: NodeId, label: &str, q: &str, text: &str) 
 /// it; a tap that flipped one is felt ([`Feel::Tick`]).
 fn tap_row(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	let row = ev.current;
-	let Some(sw) = find(doc, row, "pf-sw") else {
+	let Some(sw) = row_switch(doc, row) else {
 		return;
 	};
 	if doc.has_class(row, "off") {
@@ -3839,7 +3870,7 @@ pub fn switch_with_note<M: PrefsModel>(
 	sec: NodeId,
 	label: &str,
 	hint: &str,
-	note: Option<fn(bool) -> &'static str>,
+	note: Option<Footnote>,
 	get: Get<M::Settings, bool>,
 	set: Set<M::Settings, bool>,
 ) -> NodeId {
@@ -3847,10 +3878,56 @@ pub fn switch_with_note<M: PrefsModel>(
 	let place = model.place(doc, ctl, &|s| set(s, !get(s)));
 	let on = get(model.settings(place));
 	let note = note.and_then(|text| {
-		let q = format!("{label} {hint}").to_lowercase();
-		footnote(doc, sec, label, &q, text(on)).map(|node| (node, text))
+		let q = stencil_i18n::search_key(&format!("{label} {hint}"));
+		footnote(doc, sec, label, &q, &text(on)).map(|node| (node, text))
 	});
-	doc.mount_component::<crate::Switch>(
+	switch_control(doc, prefs, model, ctl, place, label, note, get, set);
+	ctl
+}
+
+/// A switch bound to a setting, beside another control under `parent` (a
+/// font style's after its family's [`font`] field); returns the switch.
+///
+/// `label` names it. Its clicks are its own: a tap or ⏎ on the row goes to
+/// the other control.
+pub fn switch_input<M: PrefsModel>(
+	doc: &mut Document,
+	prefs: Prefs,
+	model: &mut M,
+	parent: NodeId,
+	label: &str,
+	get: Get<M::Settings, bool>,
+	set: Set<M::Settings, bool>,
+) -> NodeId {
+	let place = model.place(doc, parent, &|s| set(s, !get(s)));
+	let switch = switch_control(doc, prefs, model, parent, place, label, None, get, set);
+	doc.add_class(switch, "beside");
+	let root = prefs.root;
+	doc.on_event(switch, EventKind::Click, move |doc, ev| {
+		ev.stop();
+		if (Prefs { root }).stacked(doc) {
+			feel(doc, root, Feel::Tick);
+		}
+	});
+	switch
+}
+
+/// Mounts the switch of [`switch_with_note`] and [`switch_input`] in `ctl`,
+/// bound to the setting at `place`; flipping it updates `note`.
+#[expect(clippy::too_many_arguments, reason = "carries the setting's binding and its footnote")]
+fn switch_control<M: PrefsModel>(
+	doc: &mut Document,
+	prefs: Prefs,
+	model: &mut M,
+	ctl: NodeId,
+	place: M::Place,
+	label: &str,
+	note: Option<(NodeId, Footnote)>,
+	get: Get<M::Settings, bool>,
+	set: Set<M::Settings, bool>,
+) -> NodeId {
+	let on = get(model.settings(place));
+	let switch = doc.mount_component::<crate::Switch>(
 		ctl,
 		crate::Switch::default()
 			.checked(on)
@@ -3862,13 +3939,13 @@ pub fn switch_with_note<M: PrefsModel>(
 			set(cell.borrow_mut().settings(place), next);
 		}
 		if let Some((node, text)) = note {
-			doc.set_text(node, text(next));
+			doc.set_text(node, &text(next));
 		}
 		save_with::<M>(doc, Prefs { root }, place);
 	});
 	doc.set_state(ctl, SwitchApply(toggle));
 	doc.receive_action::<crate::SwitchAction>(ctl, on_switch_action);
-	ctl
+	switch
 }
 
 /// How a stepper shows and bounds its value.
@@ -4479,7 +4556,7 @@ fn suggestions(doc: &mut Document, root: NodeId, value: &str) {
 					<span ref={&mut text}/>
 				</button>
 			);
-			let label = family.as_ref().map_or(s.as_str(), |f| f.name.as_str());
+			let label = family.as_ref().map_or(s.as_str(), FamilyInfo::display_name);
 			doc.set_text(text, label);
 			if let Some(family) = family.as_ref().filter(|f| !f.symbol) {
 				super::font::set_family(doc, text, &family.name);
@@ -4502,7 +4579,7 @@ fn suggestions(doc: &mut Document, root: NodeId, value: &str) {
 			doc.set_attr(row, "aria-selected", on.to_string());
 			let children = doc.children(row).to_vec();
 			if let Some(&text) = children.first() {
-				let label = family.as_ref().map_or(s.as_str(), |f| f.name.as_str());
+				let label = family.as_ref().map_or(s.as_str(), FamilyInfo::display_name);
 				doc.set_text(text, label);
 				if let Some(family) = family.as_ref().filter(|f| !f.symbol) {
 					super::font::set_family(doc, text, &family.name);
@@ -4992,7 +5069,7 @@ fn key_search(label: &str, hint: &str, words: &str, chords: &[&[&str]]) -> Strin
 		q.push(' ');
 		q.push_str(words);
 	}
-	q.to_lowercase()
+	stencil_i18n::search_key(&q)
 }
 
 /// The aria-label of a [`keys`] row's recorder `add_btn`, by which
@@ -5280,7 +5357,7 @@ mod tests {
 		for (title, rows) in sections {
 			let sec = doc.create(Tag::Section);
 			doc.add_class(sec, "pf-sec");
-			doc.set_attr(sec, "data-q", title.to_lowercase());
+			doc.set_attr(sec, "data-q", stencil_i18n::search_key(title));
 			let list = doc.create(Tag::Div);
 			doc.add_class(list, "pf-rows");
 			doc.append(sec, list);
@@ -5288,7 +5365,7 @@ mod tests {
 			for text in *rows {
 				let row = doc.create(Tag::Div);
 				doc.add_class(row, "pf-row");
-				doc.set_attr(row, "data-q", text.to_lowercase());
+				doc.set_attr(row, "data-q", stencil_i18n::search_key(text));
 				doc.append(list, row);
 			}
 			// Non-row content (a gallery) only survives a section match.
@@ -5309,6 +5386,20 @@ mod tests {
 			.iter()
 			.flat_map(|&n| shown(doc, n))
 			.collect()
+	}
+
+	#[test]
+	fn turkish_search_finds_the_same_rows_for_uppercase_and_lowercase() {
+		stencil_i18n::with_locale(stencil_i18n::Locale::parse("tr-TR").unwrap(), || {
+			let mut doc = Document::new();
+			let root = doc.body();
+			page(&mut doc, root, &[("Görünüm", &["Yazı tipi", "İmleç", "Renkler"])]);
+			for query in ["yazı tipi", "YAZI TİPİ", "yazi tipi"] {
+				assert_eq!(filter(&mut doc, root, &terms(query)), 1);
+				assert_eq!(shown(&doc, root), [stencil_i18n::search_key("Yazı tipi")]);
+			}
+			assert_eq!(filter(&mut doc, root, &terms("imleç")), 1);
+		});
 	}
 
 	#[test]
@@ -5347,12 +5438,12 @@ mod tests {
 
 		use stencil_i18n::{Locale, active_locale, pseudo_localize, with_locale};
 		use stencil_icons::Icon;
-		use stencil_ui::{Document, InputEvent, Key, Modifiers, NodeId, Tag};
+		use stencil_ui::{Document, InputEvent, Key, Modifiers, NodeId, ScrollBehavior, Tag};
 
 		use super::super::{
 			Form, Group, Options, Page, Prefs, PrefsAction, PrefsModel, PrefsPolicy, Steps, back,
 			find, font, list, mount_model, section, segmented, set_query, set_stacked, set_wide, show,
-			stepper_input, switch, sync,
+			stepper_input, switch, switch_input, sync,
 		};
 		use crate::components::{FontKind, FontPicker};
 
@@ -5459,6 +5550,7 @@ mod tests {
 						font(doc, prefs, self, sec, "Font", "", "", picker, get, |s, v| s.font = v);
 					let steps = Steps::new(8, 24, 1);
 					stepper_input(doc, prefs, self, ctl, "Size", |s| s.size, |s, v| s.size = v, steps);
+					switch_input(doc, prefs, self, ctl, "Bold", |s| s.extra, |s, v| s.extra = v);
 				}
 				switch(doc, prefs, self, sec, &fixture("Wrap"), "", |s| s.wrap, |s, v| s.wrap = v);
 				let modes = [(0, "A"), (1, "B"), (2, "C")];
@@ -5670,6 +5762,41 @@ mod tests {
 		}
 
 		#[test]
+		fn a_rebuild_leaves_the_page_scrolled_where_the_reader_left_it() {
+			let (mut doc, prefs, model, _) = open();
+			show(&mut doc, prefs, P::Two);
+			doc.update(0.0);
+			assert!(super::super::focus_search(&mut doc, prefs));
+			key(&mut doc, Key::Down);
+			// Focus on the first row, then on its control (as a click leaves it).
+			for tab in [false, true] {
+				if tab {
+					key(&mut doc, Key::Tab);
+				}
+				let row = find(&doc, prefs.doc(&doc), "pf-row").expect("the Extra row");
+				let scroll = prefs.scroll(&doc);
+				doc.scroll_to(scroll, 0.0, 800.0, ScrollBehavior::Instant);
+				doc.update(0.0);
+				let top = doc.node(scroll).scroll[1];
+				assert!(top > 0.0, "scrolled past the focused row");
+
+				let wrap = model.borrow().settings.wrap;
+				model.borrow_mut().settings.wrap = !wrap;
+				sync(&mut doc, prefs);
+				doc.update(0.0);
+				assert!(!doc.contains(row), "the key changed: the page rebuilt");
+				assert_eq!(doc.node(scroll).scroll[1], top, "the page stays where it was scrolled");
+				let row = find(&doc, prefs.doc(&doc), "pf-row").expect("the rebuilt Extra row");
+				let focused = doc.focused().expect("focus stays in the page");
+				assert!(
+					focused == row || doc.ancestors(focused).any(|a| a == row),
+					"focus returns to the same row"
+				);
+				assert_eq!(focused == row, !tab, "and to the same part of it");
+			}
+		}
+
+		#[test]
 		fn a_page_opening_what_its_key_reads_is_built_once() {
 			let (mut doc, prefs, ..) = open();
 			show(&mut doc, prefs, P::Two);
@@ -5768,6 +5895,31 @@ mod tests {
 			doc.click(row);
 			doc.update(0.0);
 			assert!(editing(&doc), "a tap on the row pushes the editor");
+		}
+
+		/// A switch beside a stacked font row's field flips alone; a tap on the
+		/// row pushes the family's editor and leaves the switch.
+		#[test]
+		fn a_stacked_font_rows_switch_and_editor_keep_apart() {
+			let (mut doc, prefs, model, _) = open();
+			set_stacked(&mut doc, prefs, true);
+			show(&mut doc, prefs, P::One);
+			doc.update(0.0);
+			let editing = |doc: &Document| find(doc, prefs.doc(doc), "pf-edit").is_some();
+			let switch = find(&doc, prefs.doc(&doc), "beside").expect("the switch");
+			let row = doc
+				.parent(doc.parent(switch).expect("its control"))
+				.expect("the font row");
+
+			doc.click(switch);
+			doc.update(0.0);
+			assert!(model.borrow().settings.extra, "the tap flipped it");
+			assert!(!editing(&doc), "and left the editor shut");
+
+			doc.click(row);
+			doc.update(0.0);
+			assert!(model.borrow().settings.extra, "the row's tap left the switch");
+			assert!(editing(&doc), "and pushed the editor");
 		}
 
 		#[test]

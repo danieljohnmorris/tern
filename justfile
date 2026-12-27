@@ -101,18 +101,31 @@ check-macos: (assets test_assets)
     if [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]; then
         exec cargo clippy --workspace --all-targets --locked
     fi
+    exec "{{ just_executable() }}" _cross-macos "clippy --workspace --all-targets --locked"
+
+# Run a cargo command for aarch64-apple-darwin off a Mac.
+[private]
+_cross-macos command:
+    #!/usr/bin/env bash
+    set -euo pipefail
     sdk=${SDKROOT:-${TERN_MACOS_SDK:-}}
     if [[ -z $sdk || ! -d $sdk ]]; then
-        echo "check-macos: set SDKROOT or TERN_MACOS_SDK to a macOS SDK (tools/build/package-tern.sh pins the one CI uses)" >&2
+        echo "set SDKROOT or TERN_MACOS_SDK to a macOS SDK (tools/build/package-tern.sh pins the one CI uses)" >&2
         exit 1
     fi
+    # Debian and Ubuntu link only some of LLVM's tools into /usr/bin.
+    command -v llvm-config >/dev/null && PATH=$PATH:$(llvm-config --bindir)
+    ld=$(command -v ld64.lld) || { echo "no ld64.lld on PATH (LLVM's lld)" >&2; exit 1; }
     rustup target add aarch64-apple-darwin
     # As package-tern.sh's macOS legs: the C and C++ the build scripts hold
-    # (ring, zstd-sys, Luau, ...) compile with clang for the target, and
-    # cc-rs takes the SDK from SDKROOT instead of asking xcrun for it.
-    # Checking links nothing, so no linker is set.
-    SDKROOT=$sdk CC_aarch64_apple_darwin=clang CXX_aarch64_apple_darwin=clang++ AR_aarch64_apple_darwin=llvm-ar \
-        cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin
+    # (ring, zstd-sys, Luau, ...) compile with clang for the target, cc-rs
+    # takes the SDK from SDKROOT instead of asking xcrun for it, and clang
+    # links with ld64.lld, passing it `-platform_version` for that linker
+    # version.
+    export SDKROOT=$sdk CC_aarch64_apple_darwin=clang CXX_aarch64_apple_darwin=clang++ AR_aarch64_apple_darwin=llvm-ar
+    export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=clang
+    export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="-Clink-arg=--target=aarch64-apple-darwin -Clink-arg=-mlinker-version=907 -Clink-arg=--ld-path=$ld"
+    cargo {{ command }} --target aarch64-apple-darwin
 
 # Typecheck Tern's Linux (Wayland and X11) client from any host (C deps need a Linux C toolchain: see tools/linux).
 [group('build & check')]
@@ -144,6 +157,11 @@ test: (assets test_assets) && doctest
     # --tests keeps unit and integration tests without linking ordinary examples
     # (including Tern's remote_bench). Clippy checks them with --all-targets.
     cargo nextest run --workspace --tests --locked --no-tests=pass
+
+# Proc macros' tests are left out: they build for the host, not for macOS.
+# Cross-build the workspace's macOS tests into a nextest archive, off a Mac (needs what check-macos does, and lld).
+[group('test')]
+archive-macos-tests archive: (assets test_assets) (_cross-macos "nextest archive --workspace --tests --locked -E 'platform(target)' --archive-file " + quote(archive))
 
 # Run tests for a single crate, e.g. `just test-pkg stencil-term`.
 [group('test')]
@@ -193,6 +211,45 @@ _changed mode base:
     fi
     cargo nextest run "${flags[@]}" --tests --locked --no-tests=pass
     exec "{{ just_executable() }}" doctest "${packages[@]}"
+
+# Check plugin event types with the new solver (requires luau-lsp, tested with 1.71.0).
+[group('test')]
+test-plugin-types:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    analyze() {
+        luau-lsp analyze --platform=standard --flag:LuauSolverV2=true \
+            --definitions=@tern=app/tern-plugins/types/tern.d.luau "$1"
+    }
+    cat > "$dir/valid.luau" <<'LUA'
+    --!strict
+    local function start(_cx: WindowCx) end
+    tern.on("window_start", start)
+    tern.on("canvas_action", function(_ev: CanvasAction, _cx: WindowCx) end)
+    tern.on("canvas_action", function(_ev: CanvasAction, _cx: WindowCx) return true end)
+    tern.on("spawn", function(spec: SpawnSpec) return spec end)
+    tern.on("spawn", function(_spec: SpawnSpec): SpawnResult? return { program = "fish" } end)
+    LUA
+    analyze "$dir/valid.luau"
+    reject() {
+        cat > "$dir/$1.luau"
+        if analyze "$dir/$1.luau" > "$dir/errors" 2>&1 || ! grep -Eq "$1\.luau\(.*\): TypeError:" "$dir/errors"; then
+            cat "$dir/errors" >&2
+            echo "Expected a type error in $1.luau" >&2
+            exit 1
+        fi
+    }
+    reject wrong_window_start <<'LUA'
+    --!strict
+    local function start(_cx: string) end
+    tern.on("window_start", start)
+    LUA
+    reject unguarded_cwd <<'LUA'
+    --!strict
+    tern.on("spawn", function(spec: SpawnSpec) local _cwd: string = spec.cwd end)
+    LUA
 
 # Fuzz Rust patch decoding or generation with ASan (apply, roundtrip).
 [group('test')]
@@ -469,6 +526,19 @@ remote-bench *args:
 tern-icons:
     cargo run -p stencil-window --example app-icon --locked -- app/tern/assets/icon tern
     cargo run -p stencil-window --example mask --locked -- app/tern-icons/svg/tern.svg 36 app/tern/assets/tray.png
+
+# Rewrite the macOS bundle's checked-in files (app/tern/assets/macos/Tern.app), which package-tern.sh
+# fills with the executables, icons and version, after a change to what `tern bundle` declares.
+[group('tern')]
+tern-bundle:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    exe=$(mktemp -d)/tern
+    touch "$exe"
+    out=app/tern/assets/macos
+    cargo run -p tern --bin tern --locked -- bundle --exe "$exe" --helper "$exe" \
+        --icns app/tern/assets/icon/tern.icns --version @VERSION@ --out "$out"
+    find "$out" -type d \( -name MacOS -o -name Resources \) -prune -exec rm -r {} +
 
 # ---------------------------------------------------------------------------
 # UI bench

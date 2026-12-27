@@ -424,7 +424,7 @@ local state is kept per node), `tone` and the flex props.
 | `id` | `string` | required | What the `action` event sends as `act` |
 | `label` | `string` | from `id` | The row's text |
 | `icon` | `string` | none | A leading icon |
-| `keys` | `string` \| `{ string }` | none | Shortcut keys, drawn as keycap glyphs at the right (`{"cmd","shift","C"}` → ⌘⇧C). Only shown: your program binds them |
+| `keys` | `string` \| `{ string }` | none | Shortcut keys, drawn at the right and named as in [`kbd`](data.md#kbd) (`{"cmd","shift","C"}` → `⌘⇧C`, `Ctrl` `⇧` `C` on PCs). Only shown: your program binds them |
 | `detail` | `string` | none | A second line under the label; the row draws as a rich row (icon in a tile) |
 | `checked` | `boolean` | none | Makes the row a check row (`menuitemcheckbox`) showing a check while `true` |
 | `radio` | `string` | none | Makes the row a radio row of this group (`menuitemradio`): a dot while `checked`; choosing it turns the group's others off |
@@ -1512,7 +1512,7 @@ builder.
 | `disabled` | `true` \| `string` | Dims the row (`.off`); a string is its tooltip reason. A disabled row still selects but never activates |
 | `hits` | `{ {from, to} }` | Match ranges in the label: positional pairs (JSON `[[0, 2]]`), UTF-16 `[from, to)` offsets, marked with `mark.sf-mark` |
 | `node` | `string` | `timeline`: node style `n-<node>` (`user`, `tool` with its icon, default `assistant`); also `data-node` |
-| `depth` | `number` | `tree`: indent guides |
+| `depth` | `number` | `tree`: indent guides (up to 32 per row) |
 | `open` | `boolean` | `tree`: chevron, rotated when `true`; unset is a leaf |
 | `title` | `string` | Row tooltip (also on a `bar` fact) |
 
@@ -1536,7 +1536,7 @@ builder.
 | `tabs` | `{ {id, label, count?} }` | A tab row over the list: a segmented control up to 4 tabs, chips beyond |
 | `tab` | `string` | Active tab id |
 | `strip` | `{label?, items = { {id, label, on?, dot?} }, selected?}` | A row of switch chips above the action bar; `on` checks a chip, `selected` outlines one |
-| `level` | `{label, steps = { {id, label} }, value, detail?, icon?, keys?, disabled?}` | A stepped slider on one 44px row above the action bar (the model switcher's thinking effort): `label` (or `icon` in its place, the label then its tooltip), then a pill track whose fill runs to the `value` step (low to high, a dot per step), the step named in a glass chip in the middle (with `detail` as a dim note after it): the `effort` glyph's ring (a step named on its ladder, `off` … `max` or a dashed `auto`, draws itself; any other the rung of its heat) and the label in lowercase, morphing from the last one. The fill is a `flux()` shader heating up the ladder (`data-heat` 0–5 by the value's place): gray and still, then sky, blue, violet and magenta with energy streaming faster, filaments and a breathing glow from the middle up, and fire with sparks on the top step. Reduced motion keeps the colors and glow. A press shows the step under the pointer while dragging. `keys` names the keys you bind to step it, in the track's tooltip. `disabled` (true or a reason) freezes it, the reason as tooltip |
+| `level` | `{label, steps = { {id, label} }, value, detail?, icon?, keys?, disabled?}` | A stepped slider on one 44px row above the action bar (the model switcher's thinking effort): `label` (or `icon` in its place, the label then its tooltip), then a pill track whose fill runs to the `value` step (low to high, a dot per step), the step named in a glass chip in the middle (with `detail` as a dim note after it): the `effort` glyph's ring (a step named on its ladder, `off` … `max` with a slash at `off`, or a dashed `auto` with a center pip, draws itself; any other the rung of its heat) and the label in lowercase, morphing from the last one. Thinking steps draw `off` first, then `auto`, then the heat rungs. The fill is a `flux()` shader heating up the ladder (`data-heat` 0–5: thinking levels by rung, `off` and `auto` still; other sliders by the value's place): gray and still, then sky, blue, violet and magenta with energy streaming faster, filaments and a breathing glow from the middle up, and fire with sparks on the top step. Reduced motion keeps the colors and glow. A press shows the step under the pointer while dragging. `keys` names the keys you bind to step it, in the track's tooltip. `disabled` (true or a reason) freezes it, the reason as tooltip |
 | `actions` | `{ {id, label?, keys?, primary?, end?, danger?, on?, disabled?, head?, icon?} }` | The action bar; `label` defaults to `id`. With no bar actions the bar hides. A `head` action is instead a 26px icon-only button in the head before its `esc` (`icon`, else the label's initial), label and keys as its tooltip; it is never the escape action. Secondary actions sit left, `end` ones right, the `primary` one last in the corner. `keys` names its keys in the button's tooltip (`Label  keys`); an action with `"escape"`/`"esc"` in `keys` is what the backdrop and head `esc` send. `on` makes a pressed toggle. `disabled` (true or a reason) dims it (`.off`, reason as tooltip) and its clicks send nothing |
 
 In the empty state with no query, the first action whose `keys` include

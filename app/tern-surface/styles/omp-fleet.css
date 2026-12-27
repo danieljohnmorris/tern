@@ -8,8 +8,8 @@
 
 /* ---------- a state's colors (fleet.rs `Status`), one definition for the whole fleet (the tray's
    cards, segments, dots and counts, the Tape, agent rows and threads, chips, receipts, the
-   composer's addressee): --fleet-c tints and draws, --fleet-ink writes. Running is the accent,
-   not --live (Tern derives that warm in its themes, where it would read as a warning) */
+   composer's addressee): --fleet-c tints and draws, --fleet-ink writes. Running is --live, as on
+   Tern's tabs */
 @scope (.sf-region) {
 	:is(
 		.sf-fleet,
@@ -30,8 +30,8 @@
 		}
 		&[data-status='running'],
 		&.st-running {
-			--fleet-c: var(--accent);
-			--fleet-ink: var(--accent-ink, var(--accent));
+			--fleet-c: var(--live);
+			--fleet-ink: var(--live-ink, var(--live));
 		}
 		&[data-status='done'],
 		&.st-done {
@@ -67,7 +67,7 @@
 			box-shadow: inset 0 0 0 1.5px var(--fg);
 		}
 		&[data-g='running'] {
-			--fg-own: var(--accent);
+			--fg-own: var(--live);
 			border-radius: 50%;
 		}
 		&[data-g='done'] {
@@ -224,7 +224,7 @@
 			&::before {
 				content: '●';
 				font-size: 10px;
-				color: var(--accent-ink);
+				color: var(--live-ink);
 				animation: sf-pulse 1.6s var(--ease) infinite;
 			}
 		}
@@ -457,7 +457,6 @@
 	}
 }
 
-
 /* opened from a folded work line: show the full wrapped summary and keep actions visible */
 @scope (.sf-main) {
 	:scope > .sf-work-open[data-role='omp.fleet.receipt'],
@@ -497,7 +496,6 @@
 		}
 	}
 }
-
 
 /* a delivery's receipts stack flush; any trailing notice sits a small step below */
 @scope (.sf-region) {
@@ -570,7 +568,6 @@
 		filter: blur(2px);
 	}
 }
-
 
 /* ---------- the wait card's tiles and agent rows take a click: a command's tile shows its output,
    a subagent's tile and an agent row open that agent's chat */
