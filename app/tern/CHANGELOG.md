@@ -22,6 +22,10 @@ versions (`src/changelog.rs`).
 - **Turn off bold and italics**: switches beside the Bold, Italic and Bold italic fonts draw that terminal text in the regular font (Settings › Appearance › Text)
 - Settings › Appearance › Text › Synthetic italics: turn off to keep italic terminal text upright when its font has no italic
 
+#### Tabs
+
+- **Tab groups**: organize tabs into named, colored groups you can collapse, expand and drag together in the tab bar, Rail and vertical list
+
 #### iOS & Android
 
 - Pull a hidden picture-in-picture block inward from either screen edge and release to bring it back, or tap its edge tab as before

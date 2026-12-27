@@ -281,6 +281,7 @@ impl Session {
 			None => Tab {
 				id: self.id_on(hosts::LOCAL),
 				space,
+				group: None,
 				name: None,
 				color: None,
 				limits: Limits::NONE,
