@@ -19,6 +19,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- Side tabs resize by dragging their edge without turning on Settings › Appearance › Resizable side tabs first; double-click still resets the width
 - Browser automation allowlists now restrict navigation to HTTP and HTTPS and enforce host restrictions on network loads more strictly.
 
 ### Changed
