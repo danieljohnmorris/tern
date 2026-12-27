@@ -27,7 +27,9 @@ jobs:
          matrix:
             include:
                - { name: Formatting, os: ubuntu-24.04, recipe: fmt-check, minutes: 15 }
-               - { name: 'Linux (clippy, tests)', os: ubuntu-24.04, recipe: clippy, minutes: 120 }
+               # One build job avoids the 7 GiB runner's memory limit; the
+               # full test build then needs more than two hours.
+               - { name: 'Linux (clippy, tests)', os: ubuntu-24.04, recipe: clippy, minutes: 180 }
                - { name: macOS (clippy), os: macos-latest, recipe: check-macos, minutes: 60 }
                - { name: Windows (clippy), os: windows-latest, recipe: check-windows, minutes: 60 }
       env:
