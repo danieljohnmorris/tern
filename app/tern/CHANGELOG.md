@@ -41,6 +41,7 @@ versions (`src/changelog.rs`).
 - **One project name**: rename a new window's first tab once to update the tab, session and window together
 - Close block shortcuts close the focused pane, then its tab if empty, and the window if it was the last tab
 - Closing a window keeps its terminals running; **Close Window & End Sessions** ends only sessions not open in another window
+- Side tabs resize by dragging their edge without turning on Settings › Appearance › Resizable side tabs first; double-click still resets the width
 - Browser automation allowlists now restrict navigation to HTTP and HTTPS and enforce host restrictions on network loads more strictly.
 - A third block in a tab now stacks below the right one and leaves the left one at full height, instead of taking a row across the bottom
 - In many themes, running dots, timers and progress are blue or cyan instead of orange, so they no longer look like warnings
