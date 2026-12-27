@@ -74,6 +74,11 @@ versions (`src/changelog.rs`).
 - A failed program could be announced again after reconnecting or reopening Tern on a phone, and a restarted program could still appear to have exited
 - Long runs of plus or minus signs in the disassembly calculator or Jump Anywhere could crash Tern, as could a failed Ghidra setup
 - DevTools could crash when replaying or editing a recording or reading an unfinished CSS comment, and huge automation screenshots could exhaust memory
+- Renaming or moving a file or folder in Files while it was open with unsaved edits marked it as deleted, and saving wrote it back under its old name
+- Notes could lose what was just typed, or What's new could open empty, when an update restarted the session daemon
+- Clicking a file link on a slow remote host could take focus after you had started typing, pasted text or clicked elsewhere
+- Lists could jump to the top or show the wrong row when an update briefly hid what you were reading or loaded more above it
+- The session daemon kept using more memory while programs printed faster than their screens could be saved
 
 #### omp & agent chats
 
@@ -88,8 +93,10 @@ versions (`src/changelog.rs`).
 - Antigravity subagent transcripts skipped the main agent's follow-ups, and chats could show more lines of a file than the agent received
 - Antigravity agents could miss your new question after you edited an earlier prompt, and subagent transcripts with many oversized images could freeze the chat
 - Idle chats could stay awake and keep using memory past the hibernation timeout when they refreshed in the background
+- **Hibernate idle panes** could put an omp pane to sleep and stop its background jobs after the chat turn ended
 - Images in messages from an agent on a remote host could stay stuck on their placeholder text until you opened a file
 - `tern agents wait` could miss a reply that was ready just before the timeout, and installed agents could stay missing after refreshing the agent list
+- After signing in to an agent in its pane, its chat could stop updating and hide approvals until you switched panes
 
 #### Tabs
 
@@ -115,6 +122,7 @@ versions (`src/changelog.rs`).
 - Accessibility tools could mistake the contents of a Tern window for a second window when locating the window under the pointer
 - After an update, older remote services could keep running, and opening Tern from the Dock during a restart could open two copies of every window
 - On some older Intel Macs running OpenCore Legacy Patcher, Tern could open without a window, or icons could disappear after a redraw
+- Quit in the app menu or the Dock, logging out, restarting and shutting down ended Tern without asking about unsaved notebooks and databases, as did ⌘Q for those in other windows
 
 #### Windows
 
@@ -125,6 +133,7 @@ versions (`src/changelog.rs`).
 - The tray icon could disappear until the next launch after Restart Session Daemon or an update in a window opened from the tray
 - Screen blocks could fail to start sharing with HDR or automatic color management on, and one very large scroll could break scrolling for the session
 - Settings › Hosts › Share sessions incorrectly said phones and other computers couldn't connect to a Windows PC running Tern
+- Git Bash, MSYS2 and Cygwin panes could show Bash's own prompt and miss Tern's Tab completion, git alias detection and `ssh` wrapper
 
 #### Linux
 
