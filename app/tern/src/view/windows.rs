@@ -208,13 +208,13 @@ enum QuickWindow {
 /// own.
 struct Quitting {
 	/// The window that asked (`None` once it ran its quit, or closed).
-	asker:    Option<u64>,
+	asker:        Option<u64>,
 	/// The other windows that have not run their quit yet.
-	due:      Vec<u64>,
+	due:          Vec<u64>,
 	/// Only this window chose Close Window & End Sessions.
 	end_sessions: Option<u64>,
 	/// The last quit ran: the app quits.
-	finished: bool,
+	finished:     bool,
 }
 
 thread_local! {
@@ -1172,7 +1172,12 @@ pub(super) fn leave_daemon(app: &mut Tern) {
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	take_back(app);
 	let end_sessions = REGISTRY.with_borrow(|r| r.quitting.as_ref()?.end_sessions);
-	if end_sessions.is_some() && end_sessions == slot_of(app) {
+	// The other windows have already quit. A lock taken during teardown
+	// can still prevent ending the sessions: detach instead.
+	if end_sessions.is_some()
+		&& end_sessions == slot_of(app)
+		&& super::guard::locked(app, super::guard::Target::WindowEnd).is_none()
+	{
 		app.session.close_window();
 	} else if !super::update::relaunches(app) {
 		app.session.leave_daemon();

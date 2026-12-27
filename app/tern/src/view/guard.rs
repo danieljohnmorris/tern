@@ -10,9 +10,9 @@
 //! [`Settings::confirm_close`](crate::settings::Settings::confirm_close)
 //! says whether a dialog ([`super::ask::close`]) asks first: never,
 //! when a program other than an idle shell would end, or always. Closing
-//! a window and quitting detach from the daemon. Only an explicit
-//! [`Target::WindowEnd`] ends sessions not shown in another window, so a
-//! lock refuses that command but not a detach. The confirmation applies
+//! a window and quitting detach from the daemon. A lock allows detaching,
+//! but refuses [`Target::WindowEnd`] and closing a window whose programs
+//! run in this process instead of the daemon. The confirmation applies
 //! either way, to quitting (⌘Q, Quit Tern) too ([`quit`]). SQLite blocks with
 //! unwritten changes (or in-memory data) ask Write / Discard / Cancel before
 //! any of these, the window and quitting included
@@ -91,8 +91,7 @@ fn whole(app: &Tern, target: Target) -> Target {
 /// says.
 pub fn close(app: &mut Tern, target: Target) -> Closing {
 	let target = whole(app, target);
-	if let Some(space) = locked(app, target) {
-		refuse_locked(app, space);
+	if refused(app, target) {
 		return Closing::Refused;
 	}
 	// Databases with unwritten changes (or in-memory data) ask Write /
@@ -150,6 +149,9 @@ pub fn close_or_window(app: &mut Tern, target: Option<Target>) {
 /// prompts are skipped (while `ConfirmClose::Always` and unsaved
 /// SQLite/notebook checks are still honored).
 pub fn window_requested(app: &mut Tern) -> bool {
+	if refused(app, Target::Window) {
+		return true;
+	}
 	// Closing the window closes its database connections.
 	if super::sqlite::guard_close(app, Target::Window) {
 		return true;
@@ -160,7 +162,7 @@ pub fn window_requested(app: &mut Tern) -> bool {
 	}
 	let running = running(app, Target::Window);
 	if !asks(app.session.settings.confirm_close, running.len()) {
-		if super::windows::quit::instead_of_closing(app, false) {
+		if super::windows::quit::instead_of_closing(app, Target::Window) {
 			return true;
 		}
 		super::windows::close(app, false);
@@ -232,6 +234,16 @@ pub fn limit(app: &mut Tern, tab: u64, limits: Limits) {
 	}
 }
 
+/// Refuse a close a session lock prevents, including a lock taken while
+/// the window was waiting for confirmation.
+pub(super) fn refused(app: &mut Tern, target: Target) -> bool {
+	let Some(space) = locked(app, target) else {
+		return false;
+	};
+	refuse_locked(app, space);
+	true
+}
+
 /// Says that locked session `space` refuses to close.
 fn refuse_locked(app: &mut Tern, space: u64) {
 	let name = app
@@ -287,12 +299,14 @@ pub fn perform(app: &mut Tern, target: Target) -> bool {
 		},
 		Target::Space(id) => app.session.close_space(id),
 		Target::Window | Target::WindowEnd => {
-			let end_sessions = target == Target::WindowEnd;
-			if super::windows::quit::instead_of_closing(app, end_sessions) {
+			if refused(app, target) {
+				return false;
+			}
+			if super::windows::quit::instead_of_closing(app, target) {
 				app.render();
 				return false;
 			}
-			super::windows::close(app, end_sessions);
+			super::windows::close(app, target == Target::WindowEnd);
 			app.close_window = true;
 		},
 	}
@@ -318,10 +332,9 @@ const fn asks(policy: ConfirmClose, running: usize) -> bool {
 	}
 }
 
-/// The locked session `target` belongs to, if it does: for
-/// [`Target::WindowEnd`], any locked session in the window; a normal
-/// [`Target::Window`] close only detaches, so locks do not block it.
-fn locked(app: &Tern, target: Target) -> Option<u64> {
+/// The locked session `target` belongs to, if any. Closing a window
+/// respects every session's lock unless it merely detaches.
+pub(super) fn locked(app: &Tern, target: Target) -> Option<u64> {
 	let s = &app.session;
 	let space = match target {
 		Target::Pane(id) | Target::PaneThenWindow(id) => {
@@ -336,10 +349,14 @@ fn locked(app: &Tern, target: Target) -> Option<u64> {
 				.then_some(space.id);
 		},
 		Target::Space(id) => id,
-		Target::WindowEnd => {
-			return s.spaces.iter().map(|sp| sp.id).find(|&id| s.is_locked(id));
+		Target::Window if s.attached() => return None,
+		Target::Window | Target::WindowEnd => {
+			return s
+				.spaces
+				.iter()
+				.find(|space| space.locked)
+				.map(|space| space.id);
 		},
-		Target::Window => return None,
 	};
 	s.is_locked(space).then_some(space)
 }
@@ -414,6 +431,19 @@ mod tests {
 		assert_eq!(close(&mut app, Target::Space(space)), Closing::Refused);
 		app.session.set_locked(space, false);
 		assert_eq!(close(&mut app, Target::Tab(tab)), Closing::Closed);
+	}
+
+	#[test]
+	fn a_locked_in_process_session_keeps_its_window_open() {
+		let mut app = app();
+		let space = app.session.space;
+		app.session.set_locked(space, true);
+		assert!(window_requested(&mut app), "the native close is vetoed");
+		assert_eq!(close(&mut app, Target::Window), Closing::Refused);
+		assert!(!perform(&mut app, Target::Window), "a pending confirmation cannot override it");
+		assert!(!app.close_window);
+		app.session.set_locked(space, false);
+		assert!(!window_requested(&mut app), "the native close can now proceed");
 	}
 
 	#[test]
@@ -569,6 +599,8 @@ mod tests {
 		// Under `RunningPrograms`, normal close detaches without prompting and
 		// keeps the secondary window's live PTY alive in the daemon.
 		secondary.session.settings.confirm_close = ConfirmClose::RunningPrograms;
+		let space = secondary.session.space;
+		secondary.session.set_locked(space, true);
 		assert!(!quit(&mut secondary), "RunningPrograms skips quit prompt when attached");
 		assert!(!window_requested(&mut secondary), "RunningPrograms detaches without prompting");
 		wait_detached(conn1);

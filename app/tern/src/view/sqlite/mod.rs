@@ -5019,23 +5019,55 @@ mod access_tests {
 	#[cfg(desktop)]
 	#[test]
 	fn window_end_settles_a_parked_database_and_a_notebook_once() {
-		let dir = tempfile::tempdir().unwrap();
-		let mut app = open_window(&dir);
-		let id = open_empty(&mut app, &dir, "a.db");
-		add_table(&mut app, id, "t");
-		poll_until(&mut app, "the change", |app| {
-			app.stage
-				.registered::<SqliteView>(id)
-				.is_some_and(|view| view.status.dirty && !view.changing())
-		});
-		assert!(app.session.park_pane(id));
-		crate::view::notebook::tests::draft(&mut app);
-		assert_eq!(guard::close(&mut app, guard::Target::WindowEnd), guard::Closing::Asking);
-		press(&mut app, 1); // Discard database changes.
-		assert!(!app.close_window);
-		press(&mut app, 1); // Don't save the notebook.
-		assert!(app.close_window);
-		assert_eq!(app.system.dialogs().count(), 0);
+		use crate::daemon::{
+			client::{self, Welcome},
+			identity::Identity,
+			wire::{Request, VERSION},
+		};
+
+		for (target, cancel) in [
+			(guard::Target::WindowEnd, false),
+			(guard::Target::WindowEnd, true),
+			(guard::Target::Window, false),
+		] {
+			let dir = tempfile::tempdir().unwrap();
+			let mut app = open_window(&dir);
+			let (client, sent) = client::recording(VERSION, None);
+			app.session.attach(client, Welcome {
+				ids:      1,
+				layout:   None,
+				identity: Identity::local(),
+				conn:     1,
+				build:    None,
+				version:  VERSION,
+				plugins:  None,
+				window:   Some(String::new()),
+			});
+			let ends = || {
+				sent
+					.lock()
+					.iter()
+					.filter(|r| matches!(r, Request::CloseWindow))
+					.count()
+			};
+			let id = open_empty(&mut app, &dir, "a.db");
+			add_table(&mut app, id, "t");
+			poll_until(&mut app, "the change", |app| {
+				app.stage
+					.registered::<SqliteView>(id)
+					.is_some_and(|view| view.status.dirty && !view.changing())
+			});
+			assert!(app.session.park_pane(id));
+			crate::view::notebook::tests::draft(&mut app);
+			assert_eq!(guard::close(&mut app, target), guard::Closing::Asking);
+			press(&mut app, 1); // Discard database changes.
+			assert!(!app.close_window);
+			assert_eq!(ends(), 0);
+			press(&mut app, if cancel { 2 } else { 1 });
+			assert_eq!(app.close_window, !cancel);
+			assert_eq!(ends(), usize::from(!cancel && target == guard::Target::WindowEnd));
+			assert_eq!(app.system.dialogs().count(), 0);
+		}
 	}
 
 	/// Closing an in-memory database again while it asks opens no second

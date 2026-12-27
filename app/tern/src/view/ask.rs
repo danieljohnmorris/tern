@@ -537,6 +537,9 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 					open.close(&mut app.ui);
 				}
 				if fate_of(app, target).exceeds(&fate) {
+					if guard::refused(app, target) {
+						return;
+					}
 					let running = guard::running(app, target);
 					close(app, targets, &running);
 					app.render();
@@ -1359,11 +1362,11 @@ mod tests {
 		use crate::daemon::{
 			client::{self, Welcome},
 			identity::Identity,
-			wire::{self, Reply, Viewers},
+			wire::{self, Reply, Request, Viewers},
 		};
 
 		let mut app = sleeping(ConfirmClose::Always);
-		let (client, _sent) = client::recording(wire::VERSION, None);
+		let (client, sent) = client::recording(wire::VERSION, None);
 		app.session.attach(client.clone(), Welcome {
 			ids:      1,
 			layout:   None,
@@ -1431,6 +1434,21 @@ mod tests {
 			(text.contains(&ends[..]) || text.contains(&ending[..])) && !text.contains(&keeps[..]),
 			"{text}"
 		);
+
+		let space = app.session.space;
+		app.session.set_locked(space, true);
+		confirm(&mut app);
+		assert!(asked(&app).is_none());
+		assert!(!app.close_window, "a new lock overrides the earlier request");
+		assert!(
+			!sent
+				.lock()
+				.iter()
+				.any(|r| matches!(r, Request::CloseWindow))
+		);
+
+		app.session.set_locked(space, false);
+		assert_eq!(guard::close(&mut app, guard::Target::WindowEnd), guard::Closing::Asking);
 		confirm(&mut app);
 		assert!(app.close_window);
 	}

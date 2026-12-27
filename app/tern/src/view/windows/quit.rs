@@ -28,15 +28,15 @@ use crate::view::{Tern, ask, guard, notebook, sqlite};
 pub(super) struct Review {
 	/// The window that was asked to quit: it alone asks about busy programs,
 	/// and it quits last.
-	asker:  u64,
+	asker:   u64,
 	/// The window whose turn it is.
-	turn:   u64,
+	turn:    u64,
 	/// Where its turn stands.
-	stage:  Stage,
+	stage:   Stage,
 	/// The windows that had a turn, and whether each still agrees.
-	agreed: BTreeMap<u64, bool>,
-	/// The window explicitly closing for good, only if everyone agrees.
-	end_sessions: Option<u64>,
+	agreed:  BTreeMap<u64, bool>,
+	/// The window waiting to close, and whether it will detach or end sessions.
+	closing: Option<(u64, guard::Target)>,
 }
 
 /// Where a window's turn stands.
@@ -55,19 +55,24 @@ enum Stage {
 impl Review {
 	/// A quit window `asker` was asked for, its turn begun.
 	const fn new(asker: u64) -> Self {
-		Self { asker, turn: asker, stage: Stage::Asking, agreed: BTreeMap::new(), end_sessions: None }
+		Self { asker, turn: asker, stage: Stage::Asking, agreed: BTreeMap::new(), closing: None }
 	}
 
 	/// Whether the quit goes on without window `slot`, which closed.
 	pub(super) fn goes_on_without(&mut self, slot: u64) -> bool {
 		self.agreed.remove(&slot);
-		self.turn != slot && self.asker != slot
+		self.turn != slot
+			&& self.asker != slot
+			&& self.closing.is_none_or(|(closing, _)| closing != slot)
 	}
 
 	/// The window that quits last and any explicit end request, once every
 	/// window agreed.
 	pub(super) fn last(&self) -> Option<(u64, Option<u64>)> {
-		(self.stage == Stage::Done).then_some((self.asker, self.end_sessions))
+		let end_sessions = self
+			.closing
+			.and_then(|(id, target)| (target == guard::Target::WindowEnd).then_some(id));
+		(self.stage == Stage::Done).then_some((self.asker, end_sessions))
 	}
 }
 
@@ -212,6 +217,16 @@ fn agree(app: &mut Tern) {
 			review.stage = Stage::Due;
 			return Some(wake.clone());
 		}
+		// Only the closing window can check its current locks and daemon
+		// attachment. Give it the final say before *any* window tears down,
+		// even if it hasn't synced since the quick terminal's question.
+		if let Some((slot, _)) = review.closing
+			&& slot != id
+		{
+			review.turn = slot;
+			review.stage = Stage::Due;
+			return r.wake_of(slot);
+		}
 		review.stage = Stage::Done;
 		app.quit = true;
 		None
@@ -225,10 +240,20 @@ fn agree(app: &mut Tern) {
 /// it syncs: begins its turn, takes its word back once it changed, and drops
 /// the quit once its questions closed without it agreeing.
 pub fn turn(app: &mut Tern) -> Turn {
+	let id = slot_of(app);
+	let closing = REGISTRY.with_borrow(|r| r.review.as_ref()?.closing);
+	if let Some((slot, target)) = closing
+		&& Some(slot) == id
+		&& guard::refused(app, target)
+	{
+		// A lock invalidates the request, not just this window's agreement.
+		// Answers still pending in another window must not revive it.
+		REGISTRY.with_borrow_mut(|r| r.review = None);
+		app.quit = false;
+	}
 	if app.quit {
 		return Turn::Idle;
 	}
-	let id = slot_of(app);
 	// Whether this window has its turn, and since now.
 	let (mine, begins) = REGISTRY.with_borrow_mut(|r| {
 		let Some(review) = r.review.as_mut().filter(|review| Some(review.turn) == id) else {
@@ -308,7 +333,7 @@ pub fn asks(app: &Tern) -> bool {
 /// Whether closing window `app`, its own questions answered, quits Tern
 /// instead: it is the last but for the quick terminal, which goes with it
 /// once its questions are answered too. The window stays until then.
-pub fn instead_of_closing(app: &mut Tern, end_sessions: bool) -> bool {
+pub fn instead_of_closing(app: &mut Tern, target: guard::Target) -> bool {
 	let Some(id) = slot_of(app).filter(|_| !app.is_quick() && super::alone(app)) else {
 		return false;
 	};
@@ -316,7 +341,7 @@ pub fn instead_of_closing(app: &mut Tern, end_sessions: bool) -> bool {
 		let quits = r.quick_slot().is_some() && r.quitting.is_none();
 		if quits {
 			let review = r.review.get_or_insert_with(|| Review::new(id));
-			review.end_sessions = end_sessions.then_some(id);
+			review.closing = Some((id, target));
 		}
 		quits
 	});
@@ -555,11 +580,36 @@ mod tests {
 		attach(&mut quick, stencil_thread::Wake::Noop);
 		draft(&mut quick);
 
-		let ended = || sent.lock().iter().any(|r| matches!(r, Request::CloseWindow));
+		let ended = || {
+			sent
+				.lock()
+				.iter()
+				.any(|r| matches!(r, Request::CloseWindow))
+		};
+		let space = last.session.space;
+		for sync_before_answer in [true, false] {
+			assert_eq!(guard::close(&mut last, guard::Target::WindowEnd), guard::Closing::Asking);
+			assert_eq!(sync(&mut quick), (Turn::Asks, Quit::No));
+			last.session.set_locked(space, true);
+			if sync_before_answer {
+				assert_eq!(sync(&mut last), (Turn::Idle, Quit::No));
+				// Even unlocking again can't revive the cancelled request.
+				last.session.set_locked(space, false);
+			}
+			answer(&mut quick, DONT_SAVE);
+			assert_eq!(sync(&mut quick), (Turn::Idle, Quit::No));
+			assert_eq!(sync(&mut last), (Turn::Idle, Quit::No));
+			assert_eq!(sync(&mut quick), (Turn::Idle, Quit::No));
+			assert!(!last.close_window && last.session.attached() && !ended());
+			last.session.set_locked(space, false);
+		}
+
 		assert_eq!(guard::close(&mut last, guard::Target::WindowEnd), guard::Closing::Asking);
 		assert_eq!(sync(&mut quick), (Turn::Asks, Quit::No));
 		assert!(!ended());
 		answer(&mut quick, DONT_SAVE);
+		assert_eq!(sync(&mut quick), (Turn::Idle, Quit::No));
+		assert_eq!(sync(&mut last), (Turn::Idle, Quit::No));
 		assert_eq!(sync(&mut quick), (Turn::Idle, Quit::Own));
 		assert_eq!(sync(&mut last), (Turn::Idle, Quit::Last));
 		super::super::leave_daemon(&mut last);
@@ -590,6 +640,8 @@ mod tests {
 		assert!(guard::window_requested(&mut last));
 		assert_eq!(sync(&mut quick), (Turn::Asks, Quit::No));
 		answer(&mut quick, DONT_SAVE);
+		assert_eq!(sync(&mut quick), (Turn::Idle, Quit::No));
+		assert_eq!(sync(&mut last), (Turn::Idle, Quit::No));
 		assert_eq!(sync(&mut quick), (Turn::Idle, Quit::Own));
 		assert_eq!(sync(&mut last), (Turn::Idle, Quit::Last));
 	}
