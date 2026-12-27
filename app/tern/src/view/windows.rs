@@ -211,6 +211,8 @@ struct Quitting {
 	asker:    Option<u64>,
 	/// The other windows that have not run their quit yet.
 	due:      Vec<u64>,
+	/// Only this window chose Close Window & End Sessions.
+	end_sessions: Option<u64>,
 	/// The last quit ran: the app quits.
 	finished: bool,
 }
@@ -1155,8 +1157,9 @@ pub fn close(app: &mut Tern, end_sessions: bool) {
 	}
 }
 
-/// Window `app` quits with the app, keeping its sessions: it leaves this
-/// machine's daemon now ([`Session::leave_daemon`]), so a launch while
+/// Window `app` quits with the app, keeping its sessions unless explicitly
+/// closed for good. It leaves this machine's daemon now
+/// ([`Session::leave_daemon`]), so a launch while
 /// the process tears down finds its key free and its sessions kept, not
 /// shown. Not when the quit starts Tern again: the Tern that follows takes
 /// the keys as they are, and `tern restart` ends a window still attached
@@ -1168,7 +1171,10 @@ pub fn close(app: &mut Tern, end_sessions: bool) {
 pub(super) fn leave_daemon(app: &mut Tern) {
 	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 	take_back(app);
-	if !super::update::relaunches(app) {
+	let end_sessions = REGISTRY.with_borrow(|r| r.quitting.as_ref()?.end_sessions);
+	if end_sessions.is_some() && end_sessions == slot_of(app) {
+		app.session.close_window();
+	} else if !super::update::relaunches(app) {
 		app.session.leave_daemon();
 	}
 }
@@ -1587,11 +1593,11 @@ pub fn quitting(app: &Tern, asked: bool) -> Quit {
 	let (quit, wakes) = REGISTRY.with_borrow_mut(|r| {
 		let mut wakes: Vec<stencil_thread::Wake> = Vec::new();
 		if asked && r.quitting.is_none() {
-			let asker = r
+			let (asker, end_sessions) = r
 				.review
 				.take()
 				.and_then(|review| review.last())
-				.unwrap_or(id);
+				.unwrap_or((id, None));
 			wakes.extend(
 				r.open
 					.iter()
@@ -1604,7 +1610,7 @@ pub fn quitting(app: &Tern, asked: bool) -> Quit {
 				.map(|(slot, _)| *slot)
 				.filter(|&slot| slot != asker)
 				.collect();
-			r.quitting = Some(Quitting { asker: Some(asker), due, finished: false });
+			r.quitting = Some(Quitting { asker: Some(asker), due, end_sessions, finished: false });
 		}
 		let Registry { open, quitting, .. } = r;
 		let Some(q) = quitting else {

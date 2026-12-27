@@ -35,6 +35,8 @@ pub(super) struct Review {
 	stage:  Stage,
 	/// The windows that had a turn, and whether each still agrees.
 	agreed: BTreeMap<u64, bool>,
+	/// The window explicitly closing for good, only if everyone agrees.
+	end_sessions: Option<u64>,
 }
 
 /// Where a window's turn stands.
@@ -53,7 +55,7 @@ enum Stage {
 impl Review {
 	/// A quit window `asker` was asked for, its turn begun.
 	const fn new(asker: u64) -> Self {
-		Self { asker, turn: asker, stage: Stage::Asking, agreed: BTreeMap::new() }
+		Self { asker, turn: asker, stage: Stage::Asking, agreed: BTreeMap::new(), end_sessions: None }
 	}
 
 	/// Whether the quit goes on without window `slot`, which closed.
@@ -62,9 +64,10 @@ impl Review {
 		self.turn != slot && self.asker != slot
 	}
 
-	/// The window that quits last, once every window agreed.
-	pub(super) fn last(&self) -> Option<u64> {
-		(self.stage == Stage::Done).then_some(self.asker)
+	/// The window that quits last and any explicit end request, once every
+	/// window agreed.
+	pub(super) fn last(&self) -> Option<(u64, Option<u64>)> {
+		(self.stage == Stage::Done).then_some((self.asker, self.end_sessions))
 	}
 }
 
@@ -305,14 +308,15 @@ pub fn asks(app: &Tern) -> bool {
 /// Whether closing window `app`, its own questions answered, quits Tern
 /// instead: it is the last but for the quick terminal, which goes with it
 /// once its questions are answered too. The window stays until then.
-pub fn instead_of_closing(app: &mut Tern) -> bool {
+pub fn instead_of_closing(app: &mut Tern, end_sessions: bool) -> bool {
 	let Some(id) = slot_of(app).filter(|_| !app.is_quick() && super::alone(app)) else {
 		return false;
 	};
 	let quits = REGISTRY.with_borrow_mut(|r| {
 		let quits = r.quick_slot().is_some() && r.quitting.is_none();
 		if quits {
-			r.review.get_or_insert_with(|| Review::new(id));
+			let review = r.review.get_or_insert_with(|| Review::new(id));
+			review.end_sessions = end_sessions.then_some(id);
 		}
 		quits
 	});
@@ -520,6 +524,46 @@ mod tests {
 		assert_eq!(sync(&mut beside), (Turn::Asks, Quit::No));
 		drop(beside);
 		assert_eq!(sync(&mut asked), (Turn::Declined, Quit::No));
+	}
+
+	/// Ending the last window's sessions waits for the quick terminal's
+	/// answer and does not turn into a plain quit when it agrees.
+	#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+	#[test]
+	fn ending_sessions_waits_for_the_quick_terminal() {
+		use crate::daemon::{
+			client::{self, Welcome},
+			identity::Identity,
+			wire::{Request, VERSION},
+		};
+
+		let dir = tempfile::tempdir().expect("tmp");
+		let mut last = window(&dir, ConfirmClose::Never);
+		let (client, sent) = client::recording(VERSION, None);
+		last.session.attach(client, Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		});
+		let mut quick = unopened(&dir, ConfirmClose::Never);
+		crate::view::quick::mount(&mut quick);
+		attach(&mut quick, stencil_thread::Wake::Noop);
+		draft(&mut quick);
+
+		let ended = || sent.lock().iter().any(|r| matches!(r, Request::CloseWindow));
+		assert_eq!(guard::close(&mut last, guard::Target::WindowEnd), guard::Closing::Asking);
+		assert_eq!(sync(&mut quick), (Turn::Asks, Quit::No));
+		assert!(!ended());
+		answer(&mut quick, DONT_SAVE);
+		assert_eq!(sync(&mut quick), (Turn::Idle, Quit::Own));
+		assert_eq!(sync(&mut last), (Turn::Idle, Quit::Last));
+		super::super::leave_daemon(&mut last);
+		assert!(ended());
 	}
 
 	/// Closing the last window asks about what the quick terminal holds while

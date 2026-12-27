@@ -129,6 +129,8 @@ const SKELETON_ROWS: usize = 8;
 /// The longest list a `window` lays out (an entry per row): a longer
 /// `size` from the program is cut there.
 const WINDOW_MAX: usize = 1 << 20;
+/// Maximum indent guides per tree row; each guide mounts a DOM node.
+const TREE_DEPTH_MAX: usize = 32;
 /// Rows that stagger in when the row set changes.
 const STAGGER_MAX: usize = 8;
 /// Sheet widths (px) below which the side preview moves below the list,
@@ -998,15 +1000,22 @@ struct PickerState {
 	/// sheet.
 	popup_rows:   Option<u8>,
 	/// The tallest height an md sheet's chrome and rows asked for while a
-	/// query or another scope or tab narrowed them (what they ask for now
-	/// otherwise): a centered sheet keeps it, an anchored one is placed for
-	/// it, so narrowing rows never moves it to the composer's other side.
+	/// query, another scope or tab or a slider that came or went changed them
+	/// (what they ask for now otherwise): a centered sheet keeps it, an
+	/// anchored one is placed for it, so shrinking never moves it to the
+	/// composer's other side. An anchored sheet's leaves out a slider that
+	/// came later ([`level_held`](Self::level_held)). 0 to measure anew.
 	hold_h:       f32,
+	/// The level slider showed when the sheet opened, or when its anchor or
+	/// row budget last changed: [`hold_h`](Self::hold_h) counts it. One that
+	/// comes later must not move the sheet to the composer's other side.
+	level_held:   bool,
 	/// A query is narrowing the rows ([`hold_h`](Self::hold_h)).
 	filtering:    bool,
-	/// The scope or tab moved since the sheet opened: like a query, a
-	/// smaller set of rows holds [`hold_h`](Self::hold_h).
-	rescoped:     bool,
+	/// The scope or tab moved or the level slider came or went since the
+	/// sheet opened: like a query, a smaller sheet holds
+	/// [`hold_h`](Self::hold_h).
+	reshaped:     bool,
 	/// The program's query and caret (UTF-16) as drawn, while the picker
 	/// has a search.
 	query:        Option<(String, Option<usize>)>,
@@ -1907,7 +1916,8 @@ fn draw_entry(
 	if tree {
 		let guides = parts.next().expect("tree guides");
 		ui.set_attr(guides, "aria-hidden", "true");
-		for (g, _) in view::slots(ui, guides, std::iter::repeat_n((Tag::Span, "pk-g"), item.depth)) {
+		let depth = item.depth.min(TREE_DEPTH_MAX);
+		for (g, _) in view::slots(ui, guides, std::iter::repeat_n((Tag::Span, "pk-g"), depth)) {
 			ui.toggle_class(g, "on", item.dot.as_deref() == Some("accent"));
 		}
 		let chev = parts.next().expect("tree disclosure");

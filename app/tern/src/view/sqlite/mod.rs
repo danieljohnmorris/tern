@@ -3087,6 +3087,8 @@ fn poll_wait(app: &mut Tern, id: u64) -> bool {
 /// changes); false lets the guard go on. Cancelling any step keeps
 /// everything open, a project association included.
 pub fn guard_close(app: &mut Tern, target: guard::Target) -> bool {
+	// A notebook answer resumes the same close after the database questions.
+	app.sqlite.continuing |= app.notebooks.continuing;
 	let blocks = blocks_of(app, target);
 	sequence(app, &blocks, Then::Close(target))
 }
@@ -3330,21 +3332,8 @@ fn answer_project(app: &mut Tern, id: u64, button: usize, xml: String) {
 
 /// The SQLite blocks closing `target` closes.
 fn blocks_of(app: &Tern, target: guard::Target) -> Vec<u64> {
-	let s = &app.session;
-	let in_tabs = |pred: &dyn Fn(&crate::session::Tab) -> bool| -> Vec<u64> {
-		s.tabs
-			.iter()
-			.filter(|t| pred(t))
-			.flat_map(crate::session::Tab::blocks)
-			.collect()
-	};
-	let ids = match target {
-		guard::Target::Pane(id) => vec![id],
-		guard::Target::Tab(id) => in_tabs(&|t| t.id == id),
-		guard::Target::Space(id) => in_tabs(&|t| t.space == id),
-		guard::Target::Window | guard::Target::WindowEnd => in_tabs(&|_| true),
-	};
-	ids.into_iter()
+	guard::blocks(app, target)
+		.into_iter()
 		.filter(|id| {
 			app.stage
 				.registered::<crate::view::sqlite::SqliteView>(*id)
@@ -5023,6 +5012,30 @@ mod access_tests {
 		// Save.
 		press(&mut app, 0);
 		assert_eq!(quit_turn(&mut app), (Turn::Declined, windows::Quit::No));
+	}
+
+	/// Closing the window for good asks about parked databases too. The
+	/// notebook answer must not restart the database question.
+	#[cfg(desktop)]
+	#[test]
+	fn window_end_settles_a_parked_database_and_a_notebook_once() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut app = open_window(&dir);
+		let id = open_empty(&mut app, &dir, "a.db");
+		add_table(&mut app, id, "t");
+		poll_until(&mut app, "the change", |app| {
+			app.stage
+				.registered::<SqliteView>(id)
+				.is_some_and(|view| view.status.dirty && !view.changing())
+		});
+		assert!(app.session.park_pane(id));
+		crate::view::notebook::tests::draft(&mut app);
+		assert_eq!(guard::close(&mut app, guard::Target::WindowEnd), guard::Closing::Asking);
+		press(&mut app, 1); // Discard database changes.
+		assert!(!app.close_window);
+		press(&mut app, 1); // Don't save the notebook.
+		assert!(app.close_window);
+		assert_eq!(app.system.dialogs().count(), 0);
 	}
 
 	/// Closing an in-memory database again while it asks opens no second

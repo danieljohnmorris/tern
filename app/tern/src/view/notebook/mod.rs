@@ -132,8 +132,9 @@ pub struct Notebooks {
 	clip:        Option<(Vec<stencil_notebook::Cell>, String)>,
 	/// Where V or ⇧V pastes once the clipboard was read.
 	paste_at:    Option<(u64, ops::Place)>,
-	/// A close goes on after its question was answered.
-	continuing:  bool,
+	/// A close goes on after its question was answered. Earlier database
+	/// answers still apply while the guard rechecks the same close.
+	pub(super) continuing: bool,
 	/// The folder dialogs used last, on its host.
 	last_dir:    Option<FileRef>,
 	/// Exports writing on workers: the file and its result.

@@ -4998,6 +4998,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-cf-network"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b4c9e30e636e2cd7d7414f320af2e0aa86f686adfc6f1bbe50b92366e4309c8"
+dependencies = [
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-cloud-kit"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8727,6 +8736,7 @@ dependencies = [
  "flume",
  "libc",
  "objc2",
+ "objc2-cf-network",
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-system-configuration",
@@ -8836,6 +8846,7 @@ dependencies = [
  "parking_lot",
  "pollster",
  "quick-xml 0.42.0",
+ "regex",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
@@ -8856,6 +8867,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wayland-backend",
@@ -8949,6 +8961,7 @@ dependencies = [
  "stencil-i18n",
  "stencil-os",
  "stencil-platform",
+ "stencil-thread",
  "stencil-ui",
  "stencil-window",
  "tempfile",
@@ -10180,7 +10193,7 @@ dependencies = [
 
 [[package]]
 name = "tern-sdk"
-version = "1.0.4"
+version = "1.0.5"
 dependencies = [
  "base64 0.23.1",
  "libc",
