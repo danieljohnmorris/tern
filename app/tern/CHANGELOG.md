@@ -40,6 +40,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- Off and Auto thinking look different on the ring, and Off stays at the empty start of the thinking slider
 - Long agent chats could freeze or drop frames while receiving large updates or running with Clawdi open
 - Text just typed in omp's composer disappeared for a moment after an arrow key, a paste or a word delete while omp was busy
 - Code blocks in your own messages showed dark or light squares behind their top corners in the Reader chat style
