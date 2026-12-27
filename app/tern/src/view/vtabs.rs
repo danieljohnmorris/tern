@@ -1374,8 +1374,8 @@ pub(in crate::view) mod tests {
 		app.session.new_tab();
 		app.session.new_tab();
 		let ids: Vec<_> = app.session.tabs.iter().map(|t| t.id).collect();
-		for (t, name) in app.session.tabs.iter_mut().zip(["foo", "bar", "foo two"]) {
-			t.name = Some(name.into());
+		for (&id, name) in ids.iter().zip(["foo", "bar", "foo two"]) {
+			app.session.name_tab(id, Some(name));
 		}
 		let gid = app
 			.session
@@ -1385,6 +1385,7 @@ pub(in crate::view) mod tests {
 		app.session.select_tab(0);
 		app.render();
 		set_filter(&mut app, "foo");
+		assert_eq!(listed_indices(&app).collect::<Vec<_>>(), [0, 2]);
 		tabbar::click(&mut app, 2, stencil_ui::Modifiers { shift: true, ..Default::default() }, 1);
 		assert_eq!(tabbar::picked(&app), [ids[0], ids[2]]);
 		set_filter(&mut app, "foo two");
