@@ -825,7 +825,7 @@ fn pick(app: &mut Tern, index: usize, mods: Modifiers) -> bool {
 	let order: Vec<u64> = s
 		.space_tabs(s.space)
 		.into_iter()
-		.filter(|&i| pickable(s, &s.tabs[i]))
+		.filter(|&i| pickable(app, &s.tabs[i]))
 		.map(|i| s.tabs[i].id)
 		.collect();
 	let (Some(id), Some(active)) = (s.tabs.get(index).map(|t| t.id), s.tab().map(|t| t.id)) else {
@@ -874,21 +874,26 @@ pub fn clear_picked(app: &mut Tern) {
 /// them; else none.
 pub fn picked(app: &Tern) -> Vec<u64> {
 	let mut ids = app.tabbar.picked.clone();
-	retain_picked(&app.session, &mut ids);
+	retain_picked(app, &mut ids);
 	ids
 }
 
-fn pickable(s: &Session, tab: &crate::session::Tab) -> bool {
-	tab.space == s.space
-		&& !tab
-			.group
-			.and_then(|id| s.group_of(id))
-			.is_some_and(|g| g.collapsed)
+fn pickable(app: &Tern, tab: &crate::session::Tab) -> bool {
+	if tab.space != app.session.space {
+		return false;
+	}
+	if super::vtabs::filtering(app) {
+		return super::vtabs::row(app, tab.id).is_some();
+	}
+	!tab
+		.group
+		.and_then(|id| app.session.group_of(id))
+		.is_some_and(|g| g.collapsed)
 }
 
-fn retain_picked(s: &Session, ids: &mut Vec<u64>) {
-	ids.retain(|&id| s.tab_by_id(id).is_some_and(|t| pickable(s, t)));
-	if ids.len() < 2 || !s.tab().is_some_and(|t| ids.contains(&t.id)) {
+fn retain_picked(app: &Tern, ids: &mut Vec<u64>) {
+	ids.retain(|&id| app.session.tab_by_id(id).is_some_and(|t| pickable(app, t)));
+	if ids.len() < 2 || !app.session.tab().is_some_and(|t| ids.contains(&t.id)) {
 		ids.clear();
 	}
 }
@@ -1310,7 +1315,9 @@ fn sync_for(app: &mut Tern, change: Change) {
 	sync_prefs(app);
 	// Picked tabs that no longer hold (closed, another tab or session
 	// active) are dropped for good.
-	retain_picked(&app.session, &mut app.tabbar.picked);
+	let mut picks = std::mem::take(&mut app.tabbar.picked);
+	retain_picked(app, &mut picks);
+	app.tabbar.picked = picks;
 	let live: Buttons = buttons(app).collect();
 	// A status record or a step a tab's line reads changing is state
 	// ([`Session::poll`]). After output alone the painted lines hold: reading

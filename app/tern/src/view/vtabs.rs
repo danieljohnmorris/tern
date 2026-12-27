@@ -492,6 +492,14 @@ pub fn row(app: &Tern, tab: u64) -> Option<NodeId> {
 	rows(app).find_map(|(id, node)| (id == tab).then_some(node))
 }
 
+pub(super) fn filtering(app: &Tern) -> bool {
+	vertical(app)
+		&& app
+			.vtabs
+			.field
+			.is_some_and(|field| !app.ui.input_value(field.input).trim().is_empty())
+}
+
 /// Whether the vertical list shows: vertical tabs, but never under the phone
 /// shell, whose tabs run along its bottom bar.
 pub fn vertical(app: &Tern) -> bool {
@@ -1349,6 +1357,29 @@ pub(in crate::view) mod tests {
 		assert!(app.ui.node(list(&app)).scroll.y > 0.0);
 		focus_list(&mut app);
 		assert_eq!(app.ui.focused(), Some(head));
+	}
+
+	#[test]
+	fn filtered_group_picks_only_include_visible_matches() {
+		let (mut app, _) = app();
+		app.session.new_tab();
+		app.session.new_tab();
+		let ids: Vec<_> = app.session.tabs.iter().map(|t| t.id).collect();
+		for (t, name) in app.session.tabs.iter_mut().zip(["foo", "bar", "foo two"]) {
+			t.name = Some(name.into());
+		}
+		let gid = app
+			.session
+			.create_group(&[ids[2]], "Group".into(), None)
+			.unwrap();
+		app.session.set_group_collapsed(gid, true);
+		app.session.select_tab(0);
+		app.render();
+		set_filter(&mut app, "foo");
+		tabbar::click(&mut app, 2, stencil_ui::Modifiers { shift: true, ..Default::default() }, 1);
+		assert_eq!(tabbar::picked(&app), [ids[0], ids[2]]);
+		set_filter(&mut app, "");
+		assert!(tabbar::picked(&app).is_empty());
 	}
 
 	#[test]

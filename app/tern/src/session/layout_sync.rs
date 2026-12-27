@@ -262,7 +262,52 @@ pub(super) fn rebase(base: &Structure, mine: &Structure, mut theirs: Structure) 
 		{
 			continue;
 		}
-		let order: Vec<_> = mine.tabs.iter().filter(survives).map(|t| t.id).collect();
+		let mut order: Vec<_> = mine.tabs.iter().filter(survives).map(|t| t.id).collect();
+		if order
+			.iter()
+			.copied()
+			.eq(slots.iter().map(|&i| theirs.tabs[i].id))
+		{
+			continue;
+		}
+		// A member added by the other window travels with its folder, not
+		// with the slot the folder used to occupy. Keep it beside its
+		// original sibling, including when it precedes every shared member.
+		let mut slots = slots;
+		for group in theirs.groups.iter().filter(|g| g.space == space.id) {
+			let members: Vec<_> = theirs
+				.tabs
+				.iter()
+				.enumerate()
+				.filter_map(|(i, t)| {
+					(t.space == space.id && t.group == Some(group.id)).then_some((i, t.id))
+				})
+				.collect();
+			let Some(first) = members.iter().position(|(i, _)| slots.contains(i)) else {
+				continue;
+			};
+			let mut prev = members[first].1;
+			for &(slot, id) in &members[first + 1..] {
+				if !slots.contains(&slot) {
+					let at = order
+						.iter()
+						.position(|&t| t == prev)
+						.expect("previous member");
+					order.insert(at + 1, id);
+					slots.push(slot);
+				}
+				prev = id;
+			}
+			if first > 0 {
+				let at = order
+					.iter()
+					.position(|&t| t == members[first].1)
+					.expect("shared member");
+				order.splice(at..at, members[..first].iter().map(|&(_, id)| id));
+				slots.extend(members[..first].iter().map(|&(i, _)| i));
+			}
+		}
+		slots.sort_unstable();
 		for (at, id) in order.into_iter().enumerate() {
 			if let Some(&from) = slots[at..].iter().find(|&&i| theirs.tabs[i].id == id) {
 				theirs.tabs.swap(slots[at], from);
@@ -554,6 +599,36 @@ mod tests {
 		assert_eq!(tabs(&merged), [(11, vec![3]), (12, vec![4]), (13, vec![5]), (10, vec![2])]);
 		theirs.tabs.swap(0, 1);
 		assert_eq!(tabs(&rebase(&base, &mine, theirs.clone())), tabs(&theirs));
+	}
+
+	#[test]
+	fn a_moved_group_takes_a_concurrently_inserted_member_with_it() {
+		let mut base = structure(vec![(10, leaf(1)), (11, leaf(2)), (12, leaf(3)), (13, leaf(4))]);
+		base.groups.push(crate::session::attach::SavedGroup {
+			id:        20,
+			space:     1,
+			name:      "work".into(),
+			color:     None,
+			collapsed: false,
+		});
+		base.tabs[0].group = Some(20);
+		base.tabs[1].group = Some(20);
+		let mut mine = base.clone();
+		mine.tabs.rotate_left(2);
+		let mut theirs =
+			structure(vec![(10, leaf(1)), (14, leaf(5)), (11, leaf(2)), (12, leaf(3)), (13, leaf(4))]);
+		theirs.groups.clone_from(&base.groups);
+		for tab in &mut theirs.tabs[..3] {
+			tab.group = Some(20);
+		}
+		let merged = rebase(&base, &mine, theirs);
+		assert_eq!(tabs(&merged), [
+			(12, vec![3]),
+			(13, vec![4]),
+			(10, vec![1]),
+			(14, vec![5]),
+			(11, vec![2])
+		]);
 	}
 
 	#[test]
