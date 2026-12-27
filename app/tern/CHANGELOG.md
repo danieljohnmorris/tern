@@ -17,7 +17,7 @@ versions (`src/changelog.rs`).
 
 #### Tabs
 
-- Two-finger swipe left hides the side tabs and swipe right shows them, same as ⌘B, when nothing under the pointer scrolled
+- Two-finger swipe left hides the side tabs and swipe right shows them, same as ⌘B, when nothing under the pointer scrolled. Both work with Rail’s own tab column
 
 ## 1.0.4
 
