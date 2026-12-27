@@ -522,6 +522,8 @@ pub struct Settings {
 	/// Scrolling rubber-bands past the ends (terminal grids, file blocks,
 	/// editors, lists); off, it stops dead there.
 	pub overscroll:              bool = true,
+	/// Two fingers swiping left or right hide or show side tabs.
+	pub sidebar_swipes:          bool = true,
 	/// Three fingers swiping on the trackpad open the tab peek and Mission
 	/// Control, switch tabs and dismiss banners; off, Tern ignores them.
 	pub three_finger_swipes:     bool = true,

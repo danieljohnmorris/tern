@@ -90,7 +90,7 @@
 //! | ⌃⇧↓ (PCs: Ctrl+Shift+↓) | park the focused pane in the session's deck (`park`; text views and notebooks keep the chord: the palette's Park pane) |
 //! | ⌃⇧↑ (PCs: Ctrl+Shift+↑) | the parked panes' hand, its first card lifted; again: deal the lifted card into the current tab (open: ←→ pick, ↵ deal, ⌫ close the pane, Esc or ⌃⇧↓ back) |
 //! | ⇧⌘S | horizontal ↔ vertical tabs |
-//! | ⌘B (PCs: Ctrl+Alt+Shift+\\) | hide the vertical tab column to a strip at the window's edge, or show it again (`sidebar`; ⌘B is a new branch in a git block, bold in a Markdown view or a SQLite sheet) |
+//! | ⌘B (PCs: Ctrl+Alt+Shift+\\) | hide the vertical tab column to a strip at the window's edge, or show it again (`sidebar`; ⌘B is a new branch in a git block, bold in a Markdown view or a SQLite sheet). A two-finger swipe left hides it and a swipe right shows it, when nothing under the pointer scrolled |
 //! | ⌃⇧⇥ | show the previous tab (the last one shown; again: back). ⌃⇥ and ⌃⇧⇥ recorded for next / previous tab step through the session's tabs, wrapping, a browser block's own tabs first (`keymap::bind`) |
 //! | ⇧⌘G | go to directory (a new tab there; ⌘↵ a split), or the newer find match while the find bar is open (in a code or hex view, its previous match) |
 //! | ⌥⌘P | insert a path at the cursor |

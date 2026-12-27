@@ -6480,6 +6480,12 @@ vi = "Chụm để đổi cỡ chữ. Khi tắt, Tern bỏ qua thao tác chụm 
 zh-Hans = "双指捏合可更改文字大小。关闭后，Tern 会忽略网页和查看器之外的捏合；{up}、{down} 和 {reset} 仍可使用。"
 zh-Hant = "雙指捏合可變更文字大小。關閉後，Tern 會忽略網頁和檢視器以外的捏合；{up}、{down} 和 {reset} 仍可使用。"
 
+[prefs.pages.sidebar_swipes]
+en = "Two-finger sidebar swipes"
+
+[prefs.pages.sidebar_swipes_hint]
+en = "Swipe left on the trackpad to hide side tabs, or right to show them."
+
 [prefs.pages.three_finger_swipes]
 en = "Three-finger swipes"
 ar = "السحب بثلاثة أصابع"

@@ -389,6 +389,8 @@ pub struct Event {
 	pub swipe:          Option<SwipeDirection>,
 	/// What made a `Swipe`.
 	pub swipe_kind:     SwipeKind,
+	/// A standalone swipe with no preceding `Began` phase.
+	pub discrete_swipe: bool,
 	/// A `Swipe`'s progress toward navigating, `0..=1`.
 	pub progress:       f32,
 	/// Click count (1, 2, …) for pointer down / click / dblclick.
@@ -470,6 +472,7 @@ impl Event {
 			rotation: 0.0,
 			swipe: None,
 			swipe_kind: SwipeKind::Scroll,
+			discrete_swipe: false,
 			progress: 0.0,
 			clicks: 0,
 			delta: gfx::Vec2::ZERO,

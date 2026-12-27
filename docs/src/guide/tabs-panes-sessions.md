@@ -54,8 +54,14 @@ Tabs run along the top or down the side: Settings › Appearance › Interface
 style › Tabs, or **Toggle tab orientation** ⇧⌘S (Ctrl+Shift+\\). Side tabs
 list every session's tabs. With **Hide side tabs** on, the list tucks into
 a strip at the window's edge and slides out while the pointer rests there;
-**Show/hide sidebar** ⌘B (Ctrl+Alt+Shift+\\) hides or shows it. The same
-section has **Scroll over side tabs to switch tabs**, **Number side tabs
+**Show/hide sidebar** ⌘B (Ctrl+Alt+Shift+\\) hides or shows it. On a
+trackpad, a two-finger swipe left hides the sidebar and a swipe right
+shows it. The gesture leaves the sidebar alone if content scrolled or
+the pointer is over a horizontal scroller, Git block or carousel, even
+at the end. Turn this gesture off in **Settings › Terminal › Scrolling ›
+Two-finger sidebar swipes** without changing three-finger gestures.
+
+**Settings › Appearance › Interface style** has **Scroll over side tabs to switch tabs**, **Number side tabs
 across sessions** and **Show agent activity in tabs**: while an agent works,
 waits on you, has failed, or has finished and you haven't looked yet, its tab
 says under its name what the agent reports (its OSC 7501 status message). When

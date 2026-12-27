@@ -123,6 +123,12 @@ impl Document {
 			.map_or([false; 2], |s| std::array::from_fn(|axis| s.user[axis] && s.max[axis] > 0.0))
 	}
 
+	/// Whether a box has already consumed part of this trackpad gesture,
+	/// on either axis. Read during a wheel or scroll-swipe event.
+	pub fn scroll_latched(&self) -> bool {
+		self.input.latch.is_some()
+	}
+
 	/// Destination of a running programmatic or snap scroll, if any.
 	pub fn scroll_target(&self, node: NodeId) -> Option<gfx::Vec2> {
 		smooth::target(self, node)

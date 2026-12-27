@@ -756,6 +756,16 @@ pub fn terminal(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 		|s| s.scrollbar,
 		|s, v| s.scrollbar = v,
 	);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
+		&stencil_i18n::tr!("prefs.pages.sidebar_swipes"),
+		&stencil_i18n::tr!("prefs.pages.sidebar_swipes_hint"),
+		|s| s.sidebar_swipes,
+		|s, v| s.sidebar_swipes = v,
+	);
 	// Only macOS and Linux trackpads report three fingers moving.
 	if cfg!(any(target_os = "macos", target_os = "linux")) {
 		switch(
