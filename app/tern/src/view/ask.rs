@@ -437,7 +437,7 @@ pub fn quit(app: &mut Tern, host: HostId, targets: super::procs::Targets, force:
 /// What closing `target` does to the window's programs, host by host:
 /// nothing to say of anything but a window that closes for good.
 fn fate_of(app: &Tern, target: guard::Target) -> CloseFate {
-	if target == guard::Target::Window && super::windows::close_ends_sessions(app) {
+	if target == guard::Target::WindowEnd {
 		app.session.close_fate()
 	} else {
 		CloseFate::default()
@@ -476,7 +476,7 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		(guard::Target::Pane(_) | guard::Target::PaneThenWindow(_), 1) => String::from("block"),
 		(guard::Target::Tab(_), 1) => String::from("tab"),
 		(guard::Target::Space(_), 1) => String::from("session"),
-		(guard::Target::Window, _) => String::from("window"),
+		(guard::Target::Window | guard::Target::WindowEnd, _) => String::from("window"),
 		(guard::Target::Pane(_) | guard::Target::PaneThenWindow(_), n) => format!("{n} blocks"),
 		(guard::Target::Tab(_), n) => format!("{n} tabs"),
 		(guard::Target::Space(_), n) => format!("{n} sessions"),
@@ -486,31 +486,17 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 		[one] => Some(tr!("stage.ask.is_running", one = AsRef::<str>::as_ref(&one))),
 		many => Some(tr!("stage.ask.programs_running", many_len = many.len())),
 	};
-	// Closing the last window quits the app, which keeps its programs; any
-	// other window ends those nobody else holds ([`super::windows::close`]).
-	let window = target == guard::Target::Window;
-	let keeps = window && !super::windows::close_ends_sessions(app);
 	let fate = fate_of(app, target);
-	let ends = if window {
-		guard::blocks(app, target)
-			.into_iter()
-			.filter(|&id| fate.ends.contains(&hosts::host_of(id)))
-			.filter_map(|id| app.session.pane(id))
-			.any(Pane::runs_program)
-	} else {
-		!running.is_empty()
+	let kept = target == guard::Target::WindowEnd && fate.ends.is_empty() && !fate.stays.is_empty();
+	let detail = match target {
+		guard::Target::Window if app.session.attached() => tr!("stage.ask.keeps_programs"),
+		guard::Target::WindowEnd if kept => tr!("stage.ask.keeps_programs"),
+		guard::Target::WindowEnd if running.is_empty() => tr!("stage.ask.window_end_shells"),
+		guard::Target::WindowEnd => tr!("stage.ask.window_end_programs"),
+		_ if running.is_empty() => tr!("stage.ask.shells_end"),
+		_ => tr!("stage.ask.programs_end"),
 	};
-	let mut details: Vec<String> = Vec::new();
-	if keeps {
-		details.push(tr!("stage.ask.keeps_programs").into_owned());
-	} else if fate.stays.is_empty() || !fate.ends.is_empty() {
-		let end = if ends {
-			tr!("stage.ask.programs_end")
-		} else {
-			tr!("stage.ask.shells_end")
-		};
-		details.push(end.into_owned());
-	}
+	let mut details = vec![detail.into_owned()];
 	if !fate.stays.is_empty() {
 		details.push(if fate.ends.is_empty() && !fate.keeping.is_empty() {
 			let who = viewers(&fate.keeping);
@@ -534,6 +520,11 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 	if let Some(open) = app.asks.closing.take() {
 		open.close(&mut app.ui);
 	}
+	let ends = match target {
+		guard::Target::WindowEnd => !kept,
+		guard::Target::Window if app.session.attached() => false,
+		_ => !running.is_empty(),
+	};
 	let scope = over(app);
 	let handle = Dialog::new(tr!("stage.ask.close", what = AsRef::<str>::as_ref(&what)))
 		.alert()
@@ -546,6 +537,9 @@ pub fn close(app: &mut Tern, targets: Vec<guard::Target>, running: &[String]) {
 					open.close(&mut app.ui);
 				}
 				if fate_of(app, target).exceeds(&fate) {
+					if guard::refused(app, target) {
+						return;
+					}
 					let running = guard::running(app, target);
 					close(app, targets, &running);
 					app.render();
@@ -1357,9 +1351,9 @@ mod tests {
 		assert_eq!(app.close_window, cfg!(desktop), "one confirmation covers the entire close");
 	}
 
-	/// Closing one of several windows says that its programs run on while
-	/// somebody views them elsewhere, and who; once that viewer left, the
-	/// answer to it closes nothing and the question says they end.
+	/// Close Window & End Sessions says that programs run on while somebody
+	/// views them elsewhere, and who; once that viewer left, the answer
+	/// closes nothing and the question says they end.
 	#[cfg(desktop)]
 	#[test]
 	fn a_window_viewed_elsewhere_asks_again_once_its_programs_would_end() {
@@ -1368,11 +1362,11 @@ mod tests {
 		use crate::daemon::{
 			client::{self, Welcome},
 			identity::Identity,
-			wire::{self, Reply, Viewers},
+			wire::{self, Reply, Request, Viewers},
 		};
 
 		let mut app = sleeping(ConfirmClose::Always);
-		let (client, _sent) = client::recording(wire::VERSION, None);
+		let (client, sent) = client::recording(wire::VERSION, None);
 		app.session.attach(client.clone(), Welcome {
 			ids:      1,
 			layout:   None,
@@ -1424,17 +1418,103 @@ mod tests {
 			keeping: vec![String::from("can@laptop")],
 			losing:  Vec::new(),
 		}));
-		assert_eq!(guard::close(&mut app, guard::Target::Window), guard::Closing::Asking);
+		assert_eq!(guard::close(&mut app, guard::Target::WindowEnd), guard::Closing::Asking);
 		let text = asked(&app).expect("a question");
-		assert!(text.contains(&keeps[..]) && !text.contains(&ends[..]), "{text}");
+		let ending = tr!("stage.ask.window_end_programs");
+		assert!(
+			text.contains(&keeps[..]) && !text.contains(&ends[..]) && !text.contains(&ending[..]),
+			"{text}"
+		);
 
 		client.hear(Reply::Viewers(Viewers::default()));
 		confirm(&mut app);
 		assert!(!app.close_window, "nobody was told the programs end");
 		let text = asked(&app).expect("another question");
-		assert!(text.contains(&ends[..]) && !text.contains(&keeps[..]), "{text}");
+		assert!(
+			(text.contains(&ends[..]) || text.contains(&ending[..])) && !text.contains(&keeps[..]),
+			"{text}"
+		);
+
+		let space = app.session.space;
+		app.session.set_locked(space, true);
+		confirm(&mut app);
+		assert!(asked(&app).is_none());
+		assert!(!app.close_window, "a new lock overrides the earlier request");
+		assert!(
+			!sent
+				.lock()
+				.iter()
+				.any(|r| matches!(r, Request::CloseWindow))
+		);
+
+		app.session.set_locked(space, false);
+		assert_eq!(guard::close(&mut app, guard::Target::WindowEnd), guard::Closing::Asking);
 		confirm(&mut app);
 		assert!(app.close_window);
+	}
+
+	/// Closing an attached window (a detach) says its programs keep running
+	/// in the background, and asks under `ConfirmClose::Always`.
+	#[cfg(desktop)]
+	#[test]
+	fn closing_an_attached_window_says_programs_keep_running() {
+		use stencil_thread::Wake;
+
+		use crate::daemon::{
+			client::{self, Welcome},
+			identity::Identity,
+			wire,
+		};
+
+		let mut app = sleeping(ConfirmClose::Always);
+		let (client, _sent) = client::recording(wire::VERSION, None);
+		app.session.attach(client, Welcome {
+			ids:      1,
+			layout:   None,
+			identity: Identity::local(),
+			conn:     1,
+			build:    None,
+			version:  wire::VERSION,
+			plugins:  None,
+			window:   Some(String::new()),
+		});
+		app.session.set_wake(Wake::Noop);
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+		assert_eq!(guard::close(&mut app, guard::Target::Window), guard::Closing::Asking);
+		let layers = app.ui.query_all(".mdl-layer").expect("selector");
+		let open: Vec<String> = layers
+			.into_iter()
+			.filter(|&l| !app.ui.is_exiting(l))
+			.map(|l| app.ui.text_content(l))
+			.collect();
+		assert_eq!(open.len(), 1, "{open:?}");
+		let text = &open[0];
+		let keeps = tr!("stage.ask.keeps_programs");
+		let ends = tr!("stage.ask.window_end_programs");
+		let shells_end = tr!("stage.ask.window_end_shells");
+		assert!(text.contains(&keeps[..]), "{text}");
+		assert!(
+			!text.contains(&ends[..]) && !text.contains(&shells_end[..]),
+			"detach dialog must not claim programs end: {text}"
+		);
+
+		// An unattached window ends its programs, so it says so.
+		let mut unattached = sleeping(ConfirmClose::Always);
+		unattached.ui.set_viewport(1280.0, 800.0, 1.0);
+		unattached.render();
+		assert_eq!(guard::close(&mut unattached, guard::Target::WindowEnd), guard::Closing::Asking);
+		let layers = unattached.ui.query_all(".mdl-layer").expect("selector");
+		let text: String = layers
+			.into_iter()
+			.filter(|&l| !unattached.ui.is_exiting(l))
+			.map(|l| unattached.ui.text_content(l))
+			.collect();
+		assert!(
+			text.contains(&ends[..]) || text.contains(&shells_end[..]),
+			"unattached close must say programs end: {text}"
+		);
+		assert!(!text.contains(&keeps[..]), "{text}");
 	}
 
 	/// A question the system couldn't show (Linux without `zenity` or
