@@ -27,14 +27,14 @@ jobs:
          matrix:
             include:
                - { name: Formatting, os: ubuntu-24.04, recipe: fmt-check, minutes: 15 }
-               - { name: 'Linux (clippy, tests)', os: ubuntu-24.04, recipe: clippy, minutes: 120 }
+               - { name: 'Linux (clippy, tests)', os: ubuntu-24.04, recipe: clippy, minutes: 180 }
                - { name: macOS (clippy), os: macos-latest, recipe: check-macos, minutes: 60 }
                - { name: Windows (clippy), os: windows-latest, recipe: check-windows, minutes: 60 }
       env:
          CARGO_TERM_COLOR: always
          CARGO_INCREMENTAL: '0'
          # The two tern targets alone can take 6 GiB each on a cold build.
-         CARGO_BUILD_JOBS: ${{ matrix.os == 'macos-latest' && '1' || '2' }}
+         CARGO_BUILD_JOBS: ${{ matrix.os == 'windows-latest' && '2' || '1' }}
          NEXTEST_PROFILE: ci
       steps:
          - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
