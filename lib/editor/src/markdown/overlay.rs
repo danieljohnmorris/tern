@@ -19,7 +19,9 @@
 //!
 //! It marks find's matches on screen under the selection, the current one
 //! apart, fading for [`stencil_code::find::FADE_MS`] after the bar closes
-//! ([`super::find::marks`]).
+//! ([`super::find::marks`]), over a tint of the selection the bar was opened
+//! on, and under those the passages the host has comments on
+//! ([`MarkdownEditor::set_notes`]).
 //!
 //! Colors come from custom properties (`--mde-caret`, `--mde-sel`,
 //! `--mde-sel-blur`, `--ed-git-add`, `--ed-git-mod`, `--ed-git-del`, and the
@@ -83,20 +85,25 @@ pub struct Overlay {
 	/// Git change marks: a block's rect and what changed in it
 	/// ([`Kind::Deleted`]: lines deleted above it).
 	pub marks:  Vec<(gfx::Rect, Kind)>,
+	/// The selection find was opened on, tinted under its matches.
+	pub scope:  Vec<gfx::Rect>,
 	/// Find's matches on screen, each with whether it is the current one.
 	pub found:  Vec<(gfx::Rect, bool)>,
 	/// The matches fade out until this time (ms; 0: not fading).
 	pub fade:   f64,
+	/// Passages commented on, on screen, each with whether its comment is
+	/// open.
+	pub notes:  Vec<(gfx::Rect, bool)>,
 	/// Colors: caret, selection, unfocused selection, added, modified,
-	/// deleted, match, current match, read from their properties when they
-	/// change.
-	vars:       [VarColor; 8],
+	/// deleted, match, current match, commented passage, the open comment's,
+	/// read from their properties when they change.
+	vars:       [VarColor; 10],
 	/// The colors as last read ([`VARS`]' order).
-	colors:     [Rgba; 8],
+	colors:     [Rgba; 10],
 }
 
 /// The custom properties of the colors.
-const VARS: [&str; 8] = [
+const VARS: [&str; 10] = [
 	"--mde-caret",
 	"--mde-sel",
 	"--mde-sel-blur",
@@ -105,6 +112,8 @@ const VARS: [&str; 8] = [
 	"--ed-git-del",
 	"--ed-mark",
 	"--ed-hit",
+	"--ed-note",
+	"--ed-note-cur",
 ];
 
 /// Fills the outline of `rect`, `w` wide, with `ink`.
@@ -156,6 +165,21 @@ impl Painted for OverlayPainted {
 				),
 			};
 			cx.scene.fill(rect, radii, &gfx::Paint::Solid(ink));
+		}
+		for (r, current) in &o.notes {
+			let ink = if *current { o.colors[9] } else { o.colors[8] };
+			cx.scene.fill(
+				*r + gfx::Vec2::new(x0, y0),
+				gfx::Radii::all(SEL_RADIUS),
+				&gfx::Paint::Solid(ink),
+			);
+		}
+		for r in &o.scope {
+			cx.scene.fill(
+				*r + gfx::Vec2::new(x0, y0),
+				gfx::Radii::all(SEL_RADIUS),
+				&gfx::Paint::Solid(o.colors[1].fade(stencil_code::find::SCOPE_FADE)),
+			);
 		}
 		let fade = if o.fade > 0.0 {
 			((o.fade - cx.now) / stencil_code::find::FADE_MS).clamp(0.0, 1.0) as f32
@@ -253,7 +277,10 @@ pub fn update(ed: &mut MarkdownEditor, ui: &mut Document) {
 		.filter(|_| editable)
 		.map(to_col);
 	let mut found = std::mem::take(&mut ed.overlay.borrow_mut().found);
-	super::find::marks(ed, ui, col, &mut found);
+	let mut scope = std::mem::take(&mut ed.overlay.borrow_mut().scope);
+	super::find::marks(ed, ui, col, &mut found, &mut scope);
+	let mut notes = std::mem::take(&mut ed.overlay.borrow_mut().notes);
+	note_rects(ed, ui, col, &mut notes);
 	if let Some(el) = sync_preedit(ed, ui, col) {
 		// The marked text's trailing edge is known only after its span
 		// has been shaped at the surrounding text's font size.
@@ -273,11 +300,38 @@ pub fn update(ed: &mut MarkdownEditor, ui: &mut Document) {
 	let mut o = ed.overlay.borrow_mut();
 	o.sel = sel;
 	o.found = found;
+	o.scope = scope;
+	o.notes = notes;
 	o.fade = ed.find.fade();
 	o.gap = gap;
 	o.ring = ring;
 	drop(o);
 	ui.mark_paint(ed.over);
+}
+
+/// The commented passages on screen into `out` (column px, `col` the
+/// column's viewport rect).
+fn note_rects(
+	ed: &MarkdownEditor,
+	ui: &mut Document,
+	col: gfx::Rect,
+	out: &mut Vec<(gfx::Rect, bool)>,
+) {
+	out.clear();
+	if ed.notes.is_empty() {
+		return;
+	}
+	let shown = ed.shown_positions(ui);
+	let mut rects = Vec::new();
+	for (range, current) in &ed.notes {
+		let (a, b) = (ed.editor.pos_of(range.start), ed.editor.pos_of(range.end));
+		if a >= b || b < shown.start || a > shown.end {
+			continue;
+		}
+		rects.clear();
+		ed.editor.view().selection_rects(ui, a, b, &mut rects);
+		out.extend(rects.iter().map(|r| (*r - col.origin(), *current)));
+	}
 }
 
 /// Reports the same viewport caret to the IME and the overlay painter.
