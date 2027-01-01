@@ -183,25 +183,6 @@ fn rung(level: &str) -> Option<(usize, &'static str)> {
 		.map(|i| (i, LADDER[i].1))
 }
 
-/// Rank of a thinking-level id on [`LEVELS`], or `None` when it is not one.
-pub(crate) fn rank(level: &str) -> Option<usize> {
-	LEVELS.iter().position(|(name, _)| *name == level)
-}
-
-/// Heat 0–5 of a thinking level: `off` and `auto` stay still, then one step
-/// per rung through `xhigh`/`max`/`persistent`.
-pub(crate) fn heat(level: &str) -> Option<usize> {
-	Some(match level {
-		"off" | "auto" => 0,
-		"minimal" => 1,
-		"low" => 2,
-		"medium" => 3,
-		"high" => 4,
-		"xhigh" | "max" | "persistent" => 5,
-		_ => return None,
-	})
-}
-
 /// Builds or patches an `effort` glyph.
 pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, _pass: Pass) {
 	let p = Props(node.props());
@@ -449,12 +430,6 @@ pub(crate) fn paint(ui: &mut Document, el: NodeId, st: &mut Glyph, level: &str, 
 	ui.toggle_class(el, "unknown", !persistent && step.is_none());
 	if let Some((ring, _)) = st.ring {
 		ui.toggle_class(ring, "sf-hidden", persistent);
-	}
-	if let Some(slash) = st.slash {
-		ui.toggle_class(slash, "sf-hidden", persistent || level != "off");
-	}
-	if let Some(pip) = st.pip {
-		ui.toggle_class(pip, "sf-hidden", persistent || step.is_some());
 	}
 	if let Some(infinity) = st.infinity {
 		ui.toggle_class(infinity, "sf-hidden", !persistent);
