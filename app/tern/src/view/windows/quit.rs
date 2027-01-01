@@ -4,8 +4,8 @@
 //!
 //! No window quits before every window agreed. The one asked goes first,
 //! with the questions about what quitting would lose in it (databases,
-//! notebooks) and the one about its busy programs
-//! ([`guard::quit`](crate::view::guard::quit)); then each other window
+//! notebooks, files edited in a git block, conflicts) and the one about its
+//! busy programs ([`guard::quit`](crate::view::guard::quit)); then each other window
 //! comes forward with its own questions about what it would lose, the quick
 //! terminal too ([`turn`]). Once all agreed they tear down
 //! ([`quitting`](super::quitting)). Until then a window that agreed is
@@ -22,7 +22,7 @@
 use std::collections::BTreeMap;
 
 use super::{REGISTRY, Registry, slot_of};
-use crate::view::{Tern, ask, guard, notebook, sqlite};
+use crate::view::{Tern, ask, git::dialog as git, guard, notebook, sqlite};
 
 /// A quit whose windows are being asked.
 pub(super) struct Review {
@@ -37,6 +37,8 @@ pub(super) struct Review {
 	agreed:  BTreeMap<u64, bool>,
 	/// The window waiting to close, and whether it will detach or end sessions.
 	closing: Option<(u64, guard::Target)>,
+	/// Don't ask again, pending until every window agrees.
+	opt_out: bool,
 }
 
 /// Where a window's turn stands.
@@ -55,7 +57,14 @@ enum Stage {
 impl Review {
 	/// A quit window `asker` was asked for, its turn begun.
 	const fn new(asker: u64) -> Self {
-		Self { asker, turn: asker, stage: Stage::Asking, agreed: BTreeMap::new(), closing: None }
+		Self {
+			asker,
+			turn: asker,
+			stage: Stage::Asking,
+			agreed: BTreeMap::new(),
+			closing: None,
+			opt_out: false,
+		}
 	}
 
 	/// Whether the quit goes on without window `slot`, which closed.
@@ -141,7 +150,10 @@ fn forward() {
 /// Whether window `app`'s quit waits for an answer, or for work an answer
 /// started.
 fn waits(app: &Tern) -> bool {
-	ask::any_open(app) || sqlite::quit_waits(app) || notebook::quit_waits(app)
+	ask::any_open(app)
+		|| sqlite::quit_waits(app)
+		|| notebook::quit_waits(app)
+		|| git::quit_waits(app)
 }
 
 /// Whether window `app` may go on with a quit, and if so whether it is the
@@ -162,10 +174,31 @@ fn asker(app: &Tern) -> Option<bool> {
 }
 
 /// The question about busy programs was answered with Quit in window `app`.
-pub fn confirmed(app: &mut Tern) {
+pub fn confirmed(app: &mut Tern, checked: bool) {
 	if asker(app).is_some() {
 		app.windows.certain = true;
 		go_on(app);
+		if cfg!(desktop) && checked && app.session.attached() {
+			opt_out(app);
+		}
+	}
+}
+
+/// Remember “Don't ask again” only once the close or quit goes ahead.
+/// Another window (including the quick terminal) can still cancel a quit.
+pub fn opt_out(app: &mut Tern) {
+	if app.close_window || app.quit {
+		// The closing turn can skip windows::sync. Take on any newer
+		// settings before saving the whole snapshot.
+		let _ = app.session.follow_saved();
+		app.session.settings.confirm_quit = false;
+		app.session.save_settings();
+	} else if let Some(id) = slot_of(app) {
+		REGISTRY.with_borrow_mut(|r| {
+			if let Some(review) = r.review.as_mut().filter(|review| review.asker == id) {
+				review.opt_out = true;
+			}
+		});
 	}
 }
 
@@ -173,6 +206,7 @@ pub fn confirmed(app: &mut Tern) {
 fn start(app: &mut Tern) {
 	sqlite::start_quit(app);
 	notebook::start_quit(app);
+	git::start_quit(app);
 	go_on(app);
 }
 
@@ -183,7 +217,7 @@ pub fn go_on(app: &mut Tern) {
 	let Some(asker) = asker(app) else {
 		return;
 	};
-	if sqlite::guard_quit(app) || notebook::guard_quit(app) {
+	if sqlite::guard_quit(app) || notebook::guard_quit(app) || git::guard_quit(app) {
 		return;
 	}
 	if asker && !app.windows.certain && guard::quit(app) {
@@ -199,6 +233,7 @@ fn agree(app: &mut Tern) {
 		app.quit = true;
 		return;
 	};
+	let mut remember = false;
 	let wake = REGISTRY.with_borrow_mut(|r| {
 		let Registry { review: Some(review), open, .. } = r else {
 			return None;
@@ -228,9 +263,13 @@ fn agree(app: &mut Tern) {
 			return r.wake_of(slot);
 		}
 		review.stage = Stage::Done;
+		remember = review.opt_out;
 		app.quit = true;
 		None
 	});
+	if remember {
+		opt_out(app);
+	}
 	if let Some(wake) = wake {
 		wake.wake();
 	}
@@ -274,7 +313,7 @@ pub fn turn(app: &mut Tern) -> Turn {
 	} else if !mine
 		&& let Some(id) = id
 		&& agreed(id) == Some(true)
-		&& (sqlite::quit_loses(app) || notebook::quit_loses(app))
+		&& (sqlite::quit_loses(app) || notebook::quit_loses(app) || git::quit_loses(app))
 	{
 		REGISTRY.with_borrow_mut(|r| {
 			if let Some(review) = &mut r.review {
@@ -629,7 +668,7 @@ mod tests {
 		attach(&mut quick, stencil_thread::Wake::Noop);
 		draft(&mut quick);
 
-		assert!(guard::window_requested(&mut last), "it stays open");
+		assert_eq!(guard::close(&mut last, guard::Target::Window), guard::Closing::Asking);
 		assert_eq!(sync(&mut quick), (Turn::Asks, Quit::No));
 		answer(&mut quick, CANCEL);
 		assert_eq!(sync(&mut quick), (Turn::Idle, Quit::No));
@@ -637,7 +676,7 @@ mod tests {
 		assert!(!last.close_window);
 		assert_eq!(REGISTRY.with_borrow(Registry::holder), slot_of(&last));
 
-		assert!(guard::window_requested(&mut last));
+		assert_eq!(guard::close(&mut last, guard::Target::Window), guard::Closing::Asking);
 		assert_eq!(sync(&mut quick), (Turn::Asks, Quit::No));
 		answer(&mut quick, DONT_SAVE);
 		assert_eq!(sync(&mut quick), (Turn::Idle, Quit::No));
