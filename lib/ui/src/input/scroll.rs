@@ -399,6 +399,21 @@ pub(super) struct Wheel {
 	pub(super) mods:     Modifiers,
 }
 
+impl Wheel {
+	/// The Wheel event of the scroll at `target`.
+	const fn event(&self, target: NodeId) -> Event {
+		let mut event = Event::new(EventKind::Wheel, target);
+		event.x = self.pos.x;
+		event.y = self.pos.y;
+		event.delta = self.delta;
+		event.precise = self.precise;
+		event.phase = self.phase;
+		event.momentum = self.momentum;
+		event.mods = self.mods;
+		event
+	}
+}
+
 /// `node`'s used `overscroll-behavior-x` / `-y`: its computed values when it
 /// is a scroll container ([`programmatic_scroller`]: `overflow: hidden |
 /// auto | scroll` on either axis, with or without anything to scroll, as
@@ -760,14 +775,7 @@ pub(super) fn wheel(doc: &mut Document, hit: impl Fn(&Document) -> Hits, wheel: 
 	if swipe::track(doc, &wheel) {
 		return true;
 	}
-	let mut event = Event::new(EventKind::Wheel, target);
-	event.x = wheel.pos.x;
-	event.y = wheel.pos.y;
-	event.delta = wheel.delta;
-	event.precise = wheel.precise;
-	event.phase = wheel.phase;
-	event.momentum = wheel.momentum;
-	event.mods = wheel.mods;
+	let mut event = wheel.event(target);
 	ran |= dispatch(doc, &mut event);
 	if event.is_prevented() {
 		swipe::refuse(doc);
@@ -790,6 +798,22 @@ pub(super) fn wheel(doc: &mut Document, hit: impl Fn(&Document) -> Hits, wheel: 
 		select::follow_scroll(doc);
 	}
 	ran |= swipe::offer(doc, target, &wheel, rest);
+	scrolled || ran
+}
+
+/// Dispatches `wheel` at `target`, then scrolls unless a handler prevented
+/// it, wherever the pointer is: no hit test, hover or navigation swipe
+/// ([`wheel`] has them). Returns whether a handler ran or a box moved.
+pub(super) fn send(doc: &mut Document, target: NodeId, wheel: &Wheel) -> bool {
+	let mut event = wheel.event(target);
+	let ran = dispatch(doc, &mut event);
+	if event.is_prevented() || !doc.contains(target) {
+		return ran;
+	}
+	let (scrolled, _) = scroll_default(doc, target, &Wheel { delta: event.delta, ..*wheel });
+	if scrolled {
+		select::follow_scroll(doc);
+	}
 	scrolled || ran
 }
 

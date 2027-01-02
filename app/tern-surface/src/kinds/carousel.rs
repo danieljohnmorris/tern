@@ -430,10 +430,11 @@ const fn target(to: To, at: usize, n: usize, looped: bool) -> Option<usize> {
 
 /// Moves carousel `id` as the user asked: at once, remembered until the
 /// program changes `index`, and `change` for the program. Nothing on an
-/// inert surface, past an end without `loop`, or to the slide shown.
-fn go(st: &mut State, ui: &mut Document, id: &str, to: To) {
+/// inert surface, past an end without `loop`, or to the slide shown. Whether
+/// it moved.
+fn go(st: &mut State, ui: &mut Document, id: &str, to: To) -> bool {
 	if !st.host.listens {
-		return;
+		return false;
 	}
 	let Some(c) = st
 		.nodes
@@ -441,16 +442,17 @@ fn go(st: &mut State, ui: &mut Document, id: &str, to: To) {
 		.and_then(|m| m.state.as_mut())
 		.and_then(|s| s.downcast_mut::<Carousel>())
 	else {
-		return;
+		return false;
 	};
 	let Some(next) = target(to, c.shown, c.slides.len(), c.looped).filter(|&n| n != c.shown) else {
-		return;
+		return false;
 	};
 	c.local = Some(next);
 	c.shown = next;
 	draw(ui, c);
 	st.event(json!({ "ev": "change", "id": id, "value": next }));
 	st.dirty = true;
+	true
 }
 
 /// How far a swipe's full progress pulls the track, in slides.
@@ -459,7 +461,7 @@ const PULL: f32 = 0.4;
 /// A trackpad swipe over the stage: a horizontal one that can move is
 /// claimed when offered, the track follows the fingers while it goes, and
 /// it moves a slide when the fingers lift (a discrete swipe arrives as a
-/// lone `Ended`) or springs back when canceled.
+/// lone `Ended`, claimed when it moves one) or springs back when canceled.
 fn swipe(st: &mut State, ui: &mut Document, id: &str, ev: &mut Event) {
 	let (to, sign) = match ev.swipe {
 		Some(SwipeDirection::Left) => (To::Next, 1.0),
@@ -512,7 +514,9 @@ fn swipe(st: &mut State, ui: &mut Document, id: &str, ev: &mut Event) {
 		ScrollPhase::Ended => {
 			ev.stop();
 			follow(ui, None);
-			go(st, ui, id, to);
+			if go(st, ui, id, to) {
+				ev.prevent();
+			}
 		},
 		ScrollPhase::Canceled => {
 			ev.stop();
@@ -540,7 +544,7 @@ fn draw(ui: &mut Document, c: &Carousel) {
 		let on = i == at;
 		ui.toggle_class(s.el, "on", on);
 		ui.toggle_class(s.el, "peek", i == at + 1 || (end && i + 1 == at));
-		ui.set_attr(s.el, "aria-label", format!("{} of {n}", i + 1));
+		ui.set_attr(s.el, "aria-label", tr!("carousel.position", number = i + 1, total = n));
 		ui.set_attr(s.el, "aria-hidden", if on { "false" } else { "true" });
 		for part in [s.dot, s.tile] {
 			ui.toggle_class(part, "on", on);

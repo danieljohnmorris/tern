@@ -13,7 +13,7 @@ use stencil_hash::HashMap;
 use super::{
 	Longhands, Styles,
 	cascade::WORDS,
-	conditions::{ActiveScopes, Conditions, Context, Contexts, Groups, ScopeMask},
+	conditions::{ActiveScopes, Conditions, Context, Contexts, Groups, ScopeMask, host_attribute},
 	has_longhand,
 	matching::{
 		AncestorFilter, Bloom, BloomValues, BucketKey, CompiledSelector, Filing, with_attribute_text,
@@ -258,40 +258,40 @@ pub(super) const fn above_hints(rank: u32) -> bool {
 #[derive(Debug)]
 pub(super) struct Rule {
 	/// Compiled selector list.
-	pub selectors: Box<[CompiledSelector]>,
+	pub selectors:  Box<[CompiledSelector]>,
 	/// The selector list as parsed (nested rules' `&` resolved), parallel to
 	/// `selectors`: what [`Document::cascade`] shows.
-	pub source:    css::CssList<css::Selector>,
+	pub source:     css::CssList<css::Selector>,
 	/// Materialized at registration for runtime CSS, on demand for compiled
 	/// sheets.
-	parsed:        OnceCell<Parsed>,
+	parsed:         OnceCell<Parsed>,
 	/// Immutable declarations, shared until this rule first matches.
-	compiled:      Option<&'static [Declaration]>,
+	compiled:       Option<&'static [Declaration]>,
 	/// What its declarations declare is in [`Styles`] ([`note`]): from
 	/// registration, or a compiled sheet's rule's first match.
-	noted:         Cell<bool>,
+	noted:          Cell<bool>,
 	/// Enclosing `@media` condition.
-	pub media:     Option<MediaQuery>,
-	pub starting:  bool,
+	pub media:      Option<MediaQuery>,
+	pub starting:   bool,
 	/// From a scoped sheet ([`Document::replace_scoped_sheet`]): what its
 	/// `var()` declarations resolve to, and what its custom properties give
 	/// other rules', is checked again ([`confinement_allows`]).
-	pub confined:  bool,
-	conditions:    Option<Rc<Conditions>>,
+	pub confined:   bool,
+	pub conditions: Option<Rc<Conditions>>,
 	/// Origin.
-	pub origin:    SheetOrigin,
+	pub origin:     SheetOrigin,
 	/// Its cascade layer: an index into its sheet's
 	/// [`SheetRecord::layers`] (`None`: unlayered).
-	pub layer:     Option<u32>,
+	pub layer:      Option<u32>,
 	/// Cascade rank: origin, then layer position ([`SheetOrigin::rank`]);
 	/// [`order_layers`] updates it when layers come or go.
-	pub rank:      Cell<u32>,
+	pub rank:       Cell<u32>,
 	/// The sheet's cascade slot ([`SheetRecord::slot`]).
-	pub sheet:     u32,
+	pub sheet:      u32,
 	/// Source line within the sheet.
-	pub line:      u32,
+	pub line:       u32,
 	/// Column tie-break.
-	pub column:    u32,
+	pub column:     u32,
 }
 
 /// A rule's parsed declarations.
@@ -524,14 +524,19 @@ struct Entry {
 	filter:   AncestorFilter,
 	/// The rule.
 	rule:     Rc<Rule>,
-	/// Selector index within the rule.
-	selector: u16,
+	/// Index into both selector lists. Nested rules can expand past 64K;
+	/// `u32` still fits alongside `state` and `test` in one 64-bit word.
+	selector: u32,
 	/// Required state of the subject.
 	state:    ElementState,
 	test:     SubjectTest,
 }
 
 impl Entry {
+	fn selector(&self) -> &CompiledSelector {
+		&self.rule.selectors[self.selector as usize]
+	}
+
 	/// The resize walk passes no media environment: entering and leaving rules
 	/// both invalidate their subjects.
 	///
@@ -557,7 +562,7 @@ impl Entry {
 		{
 			return None;
 		}
-		let selector = &self.rule.selectors[usize::from(self.selector)];
+		let selector = self.selector();
 		self
 			.rule
 			.match_selector(doc, node, selector, self.test, |group| {
@@ -773,9 +778,7 @@ impl Bucket {
 			return found;
 		}
 		let declares = |entry: &Entry| {
-			entry.rule.selectors[usize::from(entry.selector)]
-				.pseudo_element
-				.is_none()
+			entry.selector().pseudo_element.is_none()
 				&& has_longhand(&entry.rule.parsed().properties, property)
 		};
 		let found = self.unscoped.iter().any(declares)
@@ -920,9 +923,8 @@ struct SelectorIndex {
 
 impl SelectorIndex {
 	fn add(&mut self, rule: &Rc<Rule>, values: &mut BloomValues) {
-		for (i, selector) in rule.selectors.iter().enumerate() {
+		for (i, selector) in (0..=u32::MAX).zip(rule.selectors.iter()) {
 			if !selector.never_matches() {
-				let i = u16::try_from(i).expect("fewer than 65536 selectors in a rule");
 				self.insert(rule, i, values);
 			}
 		}
@@ -937,8 +939,8 @@ impl SelectorIndex {
 	}
 
 	/// Files one selector of `rule` where [`CompiledSelector::filing`] says.
-	fn insert(&mut self, rule: &Rc<Rule>, selector: u16, values: &mut BloomValues) {
-		let compiled = &rule.selectors[usize::from(selector)];
+	fn insert(&mut self, rule: &Rc<Rule>, selector: u32, values: &mut BloomValues) {
+		let compiled = &rule.selectors[selector as usize];
 		let filter = compiled.ancestor_filter(values);
 		let roots = rule
 			.conditions
@@ -949,7 +951,7 @@ impl SelectorIndex {
 			.conditions
 			.as_ref()
 			.map_or((ScopeMask::EMPTY, false), |group| {
-				(group.mask, group.contextual(&rule.source[usize::from(selector)]))
+				(group.mask, group.contextual(&rule.source[selector as usize]))
 			});
 		let test = SubjectTest::new(proven, proven && compiled.is_single(), contextual);
 		let entry = || Entry { filter: filter.clone(), rule: Rc::clone(rule), selector, state, test };
@@ -1638,39 +1640,37 @@ impl Document {
 		let &Sheet { name, css, .. } = sheet;
 		let (origin, file) = (SheetOrigin::Author, sheet.file());
 		let binding = component.map_or(Binding::Document, |host| Binding::Component(host, name));
-		let errors = if let (Some(read), Some(path)) = (&self.styles.sheet_reader, &file)
+		let (source, parsed, errors) = if let (Some(read), Some(path)) =
+			(&self.styles.sheet_reader, &file)
 			&& let Some(source) = read(path)
 			&& source != css
 		{
 			let (parsed, errors) = binding.parse(name, &source);
-			let clean = errors.is_empty();
-			add_parsed(
-				&mut self.styles,
-				name,
-				source.into(),
-				parsed,
-				origin,
-				None,
-				file,
-				binding,
-				clean,
-			);
-			errors
+			(Cow::Owned(source), parsed, errors)
 		} else {
-			add_parsed(
-				&mut self.styles,
-				name,
-				css.into(),
-				sheet.compiled.clone(),
-				origin,
-				None,
-				file,
-				binding,
-				true,
-			);
-			Vec::new()
+			(Cow::Borrowed(css), sheet.compiled.clone(), Vec::new())
 		};
-		self.style_dirty();
+		let layered = !parsed.layers.is_empty();
+		let clean = errors.is_empty();
+		let places = (self.styles.uses_position, self.styles.uses_siblings);
+		add_parsed(&mut self.styles, name, source, parsed, origin, None, file, binding, clean);
+		// Layers first declared by the last sheet leave the order of the others'
+		// as it was; an SVG `<style>` stays behind a new sheet. The first
+		// selector to test an element's place needs every element's recorded.
+		let last = self
+			.styles
+			.sheets
+			.last()
+			.is_some_and(|s| s.component_key() == component.map(|host| (host, name)));
+		match component {
+			Some(host)
+				if (last || !layered)
+					&& places == (self.styles.uses_position, self.styles.uses_siblings) =>
+			{
+				self.style_dirty_hosts(host);
+			},
+			_ => self.style_dirty(),
+		}
 		errors
 	}
 
@@ -1894,12 +1894,16 @@ impl Document {
 			Binding::Program(scope) => Some(scope.clone()),
 			_ => None,
 		};
+		let places = (self.styles.uses_position, self.styles.uses_siblings);
 		self.styles.remove_sheets(name);
 		let source = source.to_owned().into();
 		let clean = errors.is_empty();
 		add_parsed(&mut self.styles, name, source, sheet, origin, slot, file, binding, clean);
+		// The first selector to test an element's place needs every element's
+		// recorded.
 		if scoped_only
 			&& !new_layered
+			&& places == (self.styles.uses_position, self.styles.uses_siblings)
 			&& let Some(scope) = new_scope
 		{
 			self.style_dirty_scope(&scope);
@@ -2046,25 +2050,49 @@ impl Document {
 		self.mark_style(root);
 	}
 
+	/// Schedules a full re-match and recompute of `component`'s hosts and
+	/// what is below them, after a sheet of its own was added: its rules
+	/// select nothing outside. A host new since the last restyle re-matches
+	/// by itself. Without an index of hosts yet, the whole document does.
+	fn style_dirty_hosts(&mut self, component: &str) {
+		if self.styles.full {
+			return;
+		}
+		let attr = host_attribute();
+		let Some(filed) = self.styles.elements.value(attr, component) else {
+			return self.style_dirty();
+		};
+		let hosts: SmallVec<[NodeId; 4]> = filed
+			.iter()
+			.filter(|&id| {
+				self.nodes.get(id).is_some_and(|node| {
+					with_attribute_text(node.attr(attr), |value| value == Some(component))
+				})
+			})
+			.collect();
+		self.styles.selection_cache.clear();
+		for host in hosts {
+			self.nodes[host].style.cache.full_below = true;
+			self.mark_own_style(host);
+		}
+	}
+
 	/// Schedules a full re-match and recompute strictly below every
-	/// `[data-scope="<scope>"]` root after a confined program sheet changed.
+	/// `[data-scope="<scope>"]` root after a confined program sheet changed,
+	/// and below those that left the scope since the last restyle.
 	fn style_dirty_scope(&mut self, scope: &str) {
 		if self.styles.full {
 			return;
 		}
-		self.styles.container_sizes.get_mut().clear();
 		self.styles.selection_cache.clear();
 		self.styles.walk.forget_shared();
-		let scope_attr = Atom::new(SCOPE_ATTR);
-		let mut roots: SmallVec<[NodeId; 4]> = SmallVec::new();
-		for (id, n) in self.nodes.iter() {
-			if n.is_text() || n.pseudo.is_some() || n.attrs.is_empty() {
-				continue;
-			}
-			if with_attribute_text(n.attr(scope_attr), |v| v == Some(scope)) {
-				roots.push(id);
-			}
-		}
+		let mut roots: SmallVec<[NodeId; 4]> = self.scope_roots(scope).into();
+		roots.extend(
+			self
+				.styles
+				.elements
+				.matched(&self.nodes, Atom::SCOPE, scope),
+		);
 		for root in roots {
 			self.nodes[root].style.cache.full_below = true;
 			self.mark_own_style(root);
@@ -2094,7 +2122,7 @@ pub(super) fn match_rules(doc: &Document, node: NodeId, bloom: &Bloom, out: &mut
 				return;
 			};
 			let rule = &entry.rule;
-			let selector = &rule.selectors[usize::from(entry.selector)];
+			let selector = entry.selector();
 			note(&doc.styles, rule);
 			out.push(Matched {
 				rule: Rc::clone(rule),

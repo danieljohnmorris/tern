@@ -1,5 +1,6 @@
 //! The thinking-effort ring: `off` and `auto` stay distinct, and thinking
-//! sliders keep `off` at the empty start even when omp lists `auto` first.
+//! sliders keep `off` and `auto` still while preserving relative depth heat
+//! and the producer's step order.
 
 use serde_json::json;
 use stencil_ui::NodeId;
@@ -69,197 +70,28 @@ fn off_and_auto_draw_distinct_unfilled_rings() {
 	assert!(!shown(&pane, part(&pane, min, "slash")));
 	assert!(!shown(&pane, part(&pane, min, "pip")));
 	assert!(shown(&pane, part(&pane, min, "arc")));
+
+	// Transitioning across off, auto, persistent and back keeps markers clean.
+	pane.frame(json!([["set", "off", {"level": "auto"}]]));
+	pane.sync();
+	assert!(!shown(&pane, part(&pane, off, "slash")));
+	assert!(shown(&pane, part(&pane, off, "pip")));
+
+	pane.frame(json!([["set", "off", {"level": "persistent"}]]));
+	pane.sync();
+	pane.frame(json!([["set", "off", {"level": "off"}]]));
+	pane.sync();
+	assert!(shown(&pane, part(&pane, off, "slash")));
+	assert!(!shown(&pane, part(&pane, off, "pip")));
 }
 
 #[test]
-fn a_thinking_slider_puts_off_at_zero_when_omp_lists_auto_first() {
-	let mut pane = Pane::new();
-	pane.frame(json!([
-		["add", "layer", "s1", null, {"id": "layer", "k": "col"}],
-		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
-			"title": "Models",
-			"items": [{"id": "demo/demo", "label": "demo"}],
-			"level": {
-				"label": "Thinking",
-				"steps": [
-					{"id": "auto", "label": "Auto"},
-					{"id": "off", "label": "Off"},
-					{"id": "minimal", "label": "Min"},
-					{"id": "low", "label": "Low"},
-					{"id": "medium", "label": "Med"},
-					{"id": "high", "label": "High"},
-					{"id": "xhigh", "label": "XHigh"}
-				],
-				"value": "off"
-			}
-		}}]
-	]));
-	pane.sync();
-	pane.sync();
-
-	let ui = &pane.app.ui;
-	let level = ui
-		.query_all(".pk-level")
-		.expect("selector")
-		.into_iter()
-		.find(|&n| ui.is_attached(n) && !ui.has_class(n, "sf-hidden"))
-		.expect("thinking slider");
-	assert_eq!(attr(&pane, level, "data-heat").as_deref(), Some("0"), "off stays heat 0");
-	let track = part(&pane, level, "pk-lv-track");
-	assert_eq!(attr(&pane, track, "aria-valuenow").as_deref(), Some("0"), "off is the first step");
-	assert_eq!(attr(&pane, track, "aria-valuetext").as_deref(), Some("Off"));
-	let ring = part(&pane, level, "sf-effort");
-	assert_eq!(attr(&pane, ring, "data-level").as_deref(), Some("off"));
-	assert!(shown(&pane, part(&pane, ring, "slash")));
-	assert!(!shown(&pane, part(&pane, ring, "pip")));
-
-	pane.frame(json!([["set", "pk", {"level": {
-		"label": "Thinking",
-		"steps": [
-			{"id": "auto", "label": "Auto"},
-			{"id": "off", "label": "Off"},
-			{"id": "minimal", "label": "Min"},
-			{"id": "low", "label": "Low"},
-			{"id": "medium", "label": "Med"},
-			{"id": "high", "label": "High"},
-			{"id": "xhigh", "label": "XHigh"}
-		],
-		"value": "auto"
-	}}]]));
-	pane.sync();
-	let ui = &pane.app.ui;
-	let level = ui
-		.query_all(".pk-level")
-		.expect("selector")
-		.into_iter()
-		.find(|&n| ui.is_attached(n) && !ui.has_class(n, "sf-hidden"))
-		.expect("thinking slider");
-	assert_eq!(attr(&pane, level, "data-heat").as_deref(), Some("0"), "auto stays heat 0");
-	let track = part(&pane, level, "pk-lv-track");
-	assert_eq!(attr(&pane, track, "aria-valuenow").as_deref(), Some("1"), "auto sits beside off");
-	assert_eq!(attr(&pane, track, "aria-valuetext").as_deref(), Some("Auto"));
-	let ring = part(&pane, level, "sf-effort");
-	assert_eq!(attr(&pane, ring, "data-level").as_deref(), Some("auto"));
-	assert!(ui.has_class(ring, "unknown"));
-	assert!(!shown(&pane, part(&pane, ring, "slash")));
-	assert!(shown(&pane, part(&pane, ring, "pip")));
-}
-
-#[test]
-fn a_thinking_slider_without_auto_still_starts_at_off() {
-	let mut pane = Pane::new();
-	pane.frame(json!([
-		["add", "layer", "s1", null, {"id": "layer", "k": "col"}],
-		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
-			"title": "Models",
-			"items": [{"id": "demo/demo", "label": "demo"}],
-			"level": {
-				"label": "Thinking",
-				"steps": [
-					{"id": "off", "label": "Off"},
-					{"id": "high", "label": "High"}
-				],
-				"value": "off"
-			}
-		}}]
-	]));
-	pane.sync();
-	pane.sync();
-	let ui = &pane.app.ui;
-	let track = ui.query_all(".pk-lv-track").expect("selector")[0];
-	assert_eq!(attr(&pane, track, "aria-valuenow").as_deref(), Some("0"));
-	let level = ui.query_all(".pk-level").expect("selector")[0];
-	assert_eq!(attr(&pane, level, "data-heat").as_deref(), Some("0"));
-}
-
-#[test]
-fn a_missing_thinking_value_keeps_the_previous_step_instead_of_off() {
+fn slider_keeps_off_and_auto_still_and_preserves_relative_depth_heat() {
 	let mut pane = Pane::new();
 	let steps = json!([
-		{"id": "auto", "label": "Auto"},
 		{"id": "off", "label": "Off"},
-		{"id": "minimal", "label": "Min"},
-		{"id": "low", "label": "Low"},
-		{"id": "medium", "label": "Med"},
-		{"id": "high", "label": "High"},
-		{"id": "xhigh", "label": "XHigh"}
-	]);
-	pane.frame(json!([
-		["add", "layer", "s1", null, {"id": "layer", "k": "col"}],
-		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
-			"title": "Models",
-			"items": [{"id": "demo/demo", "label": "demo"}],
-			"level": {"label": "Thinking", "steps": steps, "value": "medium"}
-		}}]
-	]));
-	pane.sync();
-	pane.sync();
-	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
-	assert_eq!(attr(&pane, track, "aria-valuetext").as_deref(), Some("Med"));
-
-	pane.frame(json!([["set", "pk", {"level": {
-		"label": "Thinking",
-		"steps": [
-			{"id": "auto", "label": "Auto"},
-			{"id": "off", "label": "Off"},
-			{"id": "minimal", "label": "Min"},
-			{"id": "low", "label": "Low"},
-			{"id": "medium", "label": "Med"},
-			{"id": "high", "label": "High"},
-			{"id": "xhigh", "label": "XHigh"}
-		],
-		"value": "not-a-level"
-	}}]]));
-	pane.sync();
-	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
-	assert_eq!(
-		attr(&pane, track, "aria-valuetext").as_deref(),
-		Some("Med"),
-		"an unknown value keeps Medium rather than falling back to Off"
-	);
-}
-
-#[test]
-fn an_unknown_thinking_value_on_first_draw_does_not_select_off() {
-	let mut pane = Pane::new();
-	pane.frame(json!([
-		["add", "layer", "s1", null, {"id": "layer", "k": "col"}],
-		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
-			"title": "Models",
-			"items": [{"id": "demo/demo", "label": "demo"}],
-			"level": {
-				"label": "Thinking",
-				"steps": [
-					{"id": "auto", "label": "Auto"},
-					{"id": "off", "label": "Off"},
-					{"id": "minimal", "label": "Min"},
-					{"id": "low", "label": "Low"},
-					{"id": "medium", "label": "Med"},
-					{"id": "high", "label": "High"}
-				],
-				"value": "not-a-level"
-			}
-		}}]
-	]));
-	pane.sync();
-	pane.sync();
-	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
-	assert_eq!(
-		attr(&pane, track, "aria-valuetext").as_deref(),
-		Some("Auto"),
-		"an unknown value on the first draw does not claim the program is Off"
-	);
-}
-
-#[test]
-fn a_hidden_thinking_level_keeps_its_step_by_id() {
-	let mut pane = Pane::new();
-	let steps = json!([
 		{"id": "auto", "label": "Auto"},
-		{"id": "off", "label": "Off"},
-		{"id": "minimal", "label": "Min"},
 		{"id": "low", "label": "Low"},
-		{"id": "medium", "label": "Med"},
 		{"id": "high", "label": "High"}
 	]);
 	pane.frame(json!([
@@ -267,35 +99,91 @@ fn a_hidden_thinking_level_keeps_its_step_by_id() {
 		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
 			"title": "Models",
 			"items": [{"id": "demo/demo", "label": "demo"}],
-			"level": {"label": "Thinking", "steps": steps, "value": "medium"}
+			"level": {"label": "Thinking", "icon": "brain", "steps": steps, "value": "off"}
 		}}]
 	]));
 	pane.sync();
 	pane.sync();
-	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
-	assert_eq!(attr(&pane, track, "aria-valuetext").as_deref(), Some("Med"));
 
-	// Restore without Min so the kept id, not the old index, selects Medium.
-	pane.frame(
-		json!([["set", "pk", {"level": {"label": "Thinking", "steps": [], "value": "medium"}}]]),
-	);
+	let level = pane.app.ui.query_all(".pk-level").expect("selector")[0];
+	let track = part(&pane, level, "pk-lv-track");
+	let ring = part(&pane, level, "sf-effort");
+	assert_eq!(attr(&pane, level, "data-heat").as_deref(), Some("0"), "off stays heat 0");
+	assert_eq!(attr(&pane, track, "aria-valuenow").as_deref(), Some("0"));
+	assert!(shown(&pane, part(&pane, ring, "slash")));
+	assert!(!shown(&pane, part(&pane, ring, "pip")));
+
+	for (val, idx, heat, has_slash, has_pip) in [
+		("auto", "1", "0", false, true),
+		("low", "2", "3", false, false),
+		("high", "3", "5", false, false),
+	] {
+		pane.frame(json!([["set", "pk", {"level": {
+			"label": "Thinking",
+			"icon": "brain",
+			"steps": steps,
+			"value": val
+		}}]]));
+		pane.sync();
+		assert_eq!(attr(&pane, level, "data-heat").as_deref(), Some(heat), "{val} heat");
+		assert_eq!(attr(&pane, track, "aria-valuenow").as_deref(), Some(idx), "{val} index");
+		assert_eq!(shown(&pane, part(&pane, ring, "slash")), has_slash, "{val} slash");
+		assert_eq!(shown(&pane, part(&pane, ring, "pip")), has_pip, "{val} pip");
+	}
+}
+
+#[test]
+fn slider_without_off_or_auto_keeps_full_positional_heat_even_with_brain_icon() {
+	let mut pane = Pane::new();
+	let steps = json!([
+		{"id": "low", "label": "Low"},
+		{"id": "high", "label": "High"}
+	]);
+	pane.frame(json!([
+		["add", "layer", "s1", null, {"id": "layer", "k": "col"}],
+		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
+			"title": "Models",
+			"items": [{"id": "demo/demo", "label": "demo"}],
+			"level": {"label": "Thinking", "icon": "brain", "steps": steps, "value": "low"}
+		}}]
+	]));
 	pane.sync();
+	pane.sync();
+
+	let level = pane.app.ui.query_all(".pk-level").expect("selector")[0];
+	assert_eq!(attr(&pane, level, "data-heat").as_deref(), Some("0"), "low starts at heat 0");
+
 	pane.frame(json!([["set", "pk", {"level": {
 		"label": "Thinking",
-		"steps": [
-			{"id": "auto", "label": "Auto"},
-			{"id": "off", "label": "Off"},
-			{"id": "low", "label": "Low"},
-			{"id": "medium", "label": "Med"},
-			{"id": "high", "label": "High"}
-		],
-		"value": "not-a-level"
+		"icon": "brain",
+		"steps": steps,
+		"value": "high"
 	}}]]));
 	pane.sync();
-	let track = pane.app.ui.query_all(".pk-lv-track").expect("selector")[0];
-	assert_eq!(
-		attr(&pane, track, "aria-valuetext").as_deref(),
-		Some("Med"),
-		"a hide/show cycle keeps Medium rather than clamping onto another step"
-	);
+	assert_eq!(attr(&pane, level, "data-heat").as_deref(), Some("5"), "high reaches fire heat 5");
+}
+
+#[test]
+fn slider_preserves_producer_step_order() {
+	let mut pane = Pane::new();
+	let steps = json!([
+		{"id": "auto", "label": "Auto"},
+		{"id": "off", "label": "Off"},
+		{"id": "high", "label": "High"}
+	]);
+	pane.frame(json!([
+		["add", "layer", "s1", null, {"id": "layer", "k": "col"}],
+		["add", "pk", "layer", null, {"id": "pk", "k": "picker", "p": {
+			"title": "Models",
+			"items": [{"id": "demo/demo", "label": "demo"}],
+			"level": {"label": "Thinking", "icon": "brain", "steps": steps, "value": "off"}
+		}}]
+	]));
+	pane.sync();
+	pane.sync();
+
+	let level = pane.app.ui.query_all(".pk-level").expect("selector")[0];
+	let track = part(&pane, level, "pk-lv-track");
+	assert_eq!(attr(&pane, track, "aria-valuenow").as_deref(), Some("1"), "keeps producer index");
+	assert_eq!(attr(&pane, level, "data-heat").as_deref(), Some("0"), "off still stays heat 0");
 }

@@ -108,13 +108,19 @@ impl Reaction for Regions {
 		let touch = super::phone::client(app);
 		let heads = app.session.settings.pane_headers;
 		let context = app.session.settings.context_bar;
+		let space_color = app
+			.session
+			.current_space()
+			.color
+			.map(crate::session::TabColor::key);
 		ui!(patch &mut app.ui, html =>
 			<html class:tn-touch={touch} class:tn-embed={mode.embed} class:tn-no-context={!context}
 				class:lay-rail={layout == Some(Layout::Rail)}
 				class:lay-float={layout == Some(Layout::Float)}
 				class:lay-tiles={layout == Some(Layout::Tiles)}
 				class:lay-studio={layout == Some(Layout::Studio)}
-				class:lay-dock={layout == Some(Layout::Dock)}/>
+				class:lay-dock={layout == Some(Layout::Dock)}
+				data-sc={space_color}/>
 		);
 		super::tabbar::retain(app, layout);
 		super::dock::sync_queries(app);

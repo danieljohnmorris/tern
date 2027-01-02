@@ -1,11 +1,11 @@
 //! The sidebar: Rail's own tab bar or the vertical tab list (`vtabs`):
 //! every session's tabs grouped by session, the tab filter at its foot and,
-//! under it in studio, the inbox bell ([`inbox::foot_badge`]).
+//! beside it in studio, the inbox bell ([`inbox::foot_badge`]).
 //!
 //! `#sidebar` shows only with vertical tabs (`html.tabs-v`, `tabs.css`); the
 //! rows and the filter are `vtabs`'s.
 //!
-//! **Auto-hide** ([`Settings::tabs_autohide`](crate::settings::Settings),
+//! **Auto-hide** ([`WindowChrome::sidebar_hidden`](crate::settings::WindowChrome),
 //! `html.tabs-auto`): the column tucks into an [`STRIP`]-wide strip at the
 //! window's left edge and the terminals take its room. Resting the pointer
 //! on the strip for [`REVEAL_MS`] slides it out over the terminals (with the
@@ -26,9 +26,9 @@
 //! A two-finger trackpad swipe does the same when nothing under the
 //! pointer scrolled: fingers left hide the column, fingers right show it
 //! ([`swipe`]). The document offers that gesture only after a horizontal
-//! scroll no container took ([`SwipeKind::Scroll`]); horizontal scrollers,
-//! git blocks and carousel stages keep their edges. Three-finger swipes still
-//! cycle tabs (`super::tabswipe`).
+//! scroll no container took ([`SwipeKind::Scroll`]); horizontal scrollers
+//! and the views that pan sideways ([`KEEPS`]) keep their edges.
+//! Three-finger swipes still cycle tabs (`super::tabswipe`).
 
 use stencil_ui::{
 	Document, Event, EventKind, NodeId, PointerButton, ScrollPhase, SwipeDirection, SwipeKind,
@@ -70,9 +70,8 @@ struct Grip {
 	x0:       f32,
 	/// Column width (CSS px at the frame's zoom) when the drag started.
 	w0:       f32,
-	/// [`crate::settings::Settings::tabs_width`] before the drag (restored
-	/// when collapsed or canceled).
-	prev:     Option<u16>,
+	/// Live column width, kept separate from the window's saved width.
+	width:    Option<u16>,
 	/// Whether dragging past half [`MIN_TABS_WIDTH`] hides the column
 	/// (vertical tabs while docked).
 	collapse: bool,
@@ -99,9 +98,24 @@ pub fn mount(app: &mut Tern) {
 	)
 	.expect("shell sidebar mount");
 	vtabs::mount_list(app, side);
-	vtabs::mount_filter(app, side);
-	inbox::foot_badge(app, side);
+	let field = vtabs::mount_filter(app, side);
+	inbox::foot_badge(app, field);
 	mount_grip(&mut app.ui, side, "tn-vt-grip", true);
+	let list = vtabs::list(app);
+	app.ui
+		.on_event(side, EventKind::PointerDown, move |doc, ev| {
+			if ev.button == PointerButton::Secondary
+				&& (ev.target == side || ev.target == list || doc.has_class(ev.target, "tn-vt-none"))
+			{
+				ev.prevent();
+				ev.stop();
+				let (x, y) = (ev.x, ev.y);
+				super::defer(doc, move |app| {
+					let new_session = menus::item(super::commands::Command::NewSession);
+					menus::open_at(app, x, y, vec![new_session]);
+				});
+			}
+		});
 	let body = app.ui.body();
 	// Tracked: the pointer only schedules a reveal (whose action presents)
 	// and `sync` patches what it changes, so neither presents the window.
@@ -136,7 +150,7 @@ pub fn mount(app: &mut Tern) {
 struct SwipeGate {
 	/// A tab column and no blocking overlay (see [`swipe_free`]).
 	free:    bool,
-	/// The column is showing (`tabs_autohide` off).
+	/// The column is showing ([`hidden`]).
 	shown:   bool,
 	/// A swipe is under way.
 	claimed: bool,
@@ -181,6 +195,11 @@ pub(super) fn sync_swipe_gate(app: &mut Tern) {
 		.set_state(body, SwipeGate { free, shown, claimed, hide: prev.hide });
 }
 
+/// Views that pan sideways without a scroller of their own, or claim the
+/// swipe while they can move: git blocks, carousels, chat diffs, code views
+/// and GitHub pages. A swipe over one is never the sidebar's.
+const KEEPS: [&str; 5] = ["gb", "sf-carousel", "sf-diff", "ed-code", "gh"];
+
 /// The window's two-finger swipe listener: left hides the column, right
 /// shows it. A git block that already claimed the swipe (`prevent`) keeps
 /// it. The document's [`stencil_ui::SwipeTuning`] decides, commits and
@@ -206,9 +225,10 @@ fn swipe(doc: &mut Document, ev: &mut Event) {
 			|| !gate.allows(direction)
 			|| doc.modal_root().is_some()
 			|| doc.scroll_latched()
-			|| doc.inclusive_ancestors(ev.target).any(|n| {
-				doc.user_scrollable(n)[0] || doc.has_class(n, "gb") || doc.has_class(n, "sf-carousel")
-			}) {
+			|| doc
+				.inclusive_ancestors(ev.target)
+				.any(|n| doc.user_scrollable(n)[0] || KEEPS.iter().any(|class| doc.has_class(n, class)))
+		{
 			return;
 		}
 		gate.claimed = true;
@@ -260,12 +280,12 @@ impl Reaction for Sidebar {
 	const PHASE: Phase = Phase::Layout;
 
 	fn react(app: &mut Tern, side: NodeId, (): &(), _: Change) {
-		sync_width(app);
 		let resizable = app.session.settings.tabs_resizable;
 		let html = app.ui.root();
 		if !resizable && app.sidebar.grip.take().is_some() {
 			app.ui.remove_class(html, "tn-vt-collapsing");
 		}
+		sync_width(app);
 		app.ui.toggle_class(html, "tabs-resize", resizable);
 		visibility(app, side);
 	}
@@ -340,14 +360,22 @@ fn clamp_width(app: &Tern, width: u16) -> u16 {
 	width.clamp(MIN_TABS_WIDTH, MAX_TABS_WIDTH.min(cap))
 }
 
-/// Applies the saved side tab width to `<html>`'s `--vt-w` and `--rail-w`.
+/// The live side tab column width during a drag, or the window's saved width.
+pub fn width(app: &Tern) -> Option<u16> {
+	app.sidebar
+		.grip
+		.and_then(|g| g.width)
+		.or(app.session.window_chrome().tabs_width)
+}
+
+/// Applies the side tab width to `<html>`'s `--vt-w` and `--rail-w`.
 ///
 /// Active only while [`crate::settings::Settings::tabs_resizable`] is on,
 /// clamped to the window (`None` or off clears both so CSS defaults and
 /// plugin overrides take effect).
 pub fn sync_width(app: &mut Tern) {
 	let want = if app.session.settings.tabs_resizable {
-		app.session.settings.tabs_width.map(|w| clamp_width(app, w))
+		width(app).map(|w| clamp_width(app, w))
 	} else {
 		None
 	};
@@ -371,10 +399,7 @@ pub fn sync_width(app: &mut Tern) {
 /// Keeps a new side tab column width (`None` resets to the layout default).
 pub fn set_width(app: &mut Tern, width: Option<u16>) {
 	let width = width.map(|w| clamp_width(app, w));
-	if app.session.settings.tabs_width != width {
-		app.session.settings.tabs_width = width;
-		app.session.save_settings();
-	}
+	app.change_chrome(|c| c.tabs_width = width);
 	sync_width(app);
 	app.render();
 }
@@ -395,14 +420,12 @@ fn grip_down(app: &mut Tern, x: f32, current: NodeId, vertical: bool) {
 	let w0 = if rect_w > 0.0 {
 		rect_w / zoom
 	} else {
-		app.session.settings.tabs_width.map_or(fallback, f32::from)
+		app.session
+			.window_chrome()
+			.tabs_width
+			.map_or(fallback, f32::from)
 	};
-	app.sidebar.grip = Some(Grip {
-		x0: x,
-		w0,
-		prev: app.session.settings.tabs_width,
-		collapse: vertical && !autohide(app),
-	});
+	app.sidebar.grip = Some(Grip { x0: x, w0, width: None, collapse: vertical && !autohide(app) });
 	app.ui.set_pointer_capture(current);
 	app.ui.add_class(current, "dragging");
 }
@@ -420,7 +443,7 @@ fn grip_move(app: &mut Tern, x: f32) {
 	let html = app.ui.root();
 	app.ui.toggle_class(html, "tn-vt-collapsing", collapsing);
 	let width = clamp_width(app, raw.round().max(0.0) as u16);
-	app.session.settings.tabs_width = Some(width);
+	app.sidebar.grip = Some(Grip { width: Some(width), ..grip });
 	sync_width(app);
 }
 
@@ -435,28 +458,25 @@ fn grip_up(app: &mut Tern, current: NodeId) {
 	app.ui.remove_class(html, "tn-vt-collapsing");
 	if collapsing {
 		// Reopening brings back the width the drag started from.
-		app.session.settings.tabs_width = grip.prev;
 		sync_width(app);
 		toggle(app);
 		return;
 	}
-	if app.session.settings.tabs_width == grip.prev {
-		sync(app);
+	if let Some(width) = grip.width {
+		set_width(app, Some(width));
 	} else {
-		app.session.save_settings();
-		app.render();
+		sync(app);
 	}
 }
 
 /// Cancels an interrupted drag and restores the width it started from.
 fn grip_cancel(app: &mut Tern, current: NodeId) {
-	let Some(grip) = app.sidebar.grip.take() else {
+	if app.sidebar.grip.take().is_none() {
 		return;
-	};
+	}
 	app.ui.remove_class(current, "dragging");
 	let html = app.ui.root();
 	app.ui.remove_class(html, "tn-vt-collapsing");
-	app.session.settings.tabs_width = grip.prev;
 	sync_width(app);
 	sync(app);
 }
@@ -478,6 +498,7 @@ fn drawer(app: &Tern) -> NodeId {
 	}
 }
 
+/// Whether the window's tab column auto-hides.
 fn autohide(app: &Tern) -> bool {
 	hidden(app) == Some(true)
 }
@@ -485,24 +506,25 @@ fn autohide(app: &Tern) -> bool {
 /// Whether the column is hidden ([`toggle`]); `None` without one (tabs
 /// along the top: the View menu's Hide Sidebar is disabled).
 pub fn hidden(app: &Tern) -> Option<bool> {
-	vtabs::column(app).then_some(app.session.settings.tabs_autohide)
+	vtabs::column(app).then_some(app.session.window_chrome().sidebar_hidden)
 }
 
-/// Hides the column to its strip, or shows it again, and saves it.
-///
-/// The setting is [`Settings::tabs_autohide`](crate::settings::Settings);
-/// nothing with tabs along the top. Hiding hands the keys from the column back
-/// to the focused block, as focus in it would hold it out ([`needed`]).
-pub fn toggle(app: &mut Tern) {
-	let Some(hidden) = hidden(app) else {
-		return;
-	};
-	app.session.settings.tabs_autohide = !hidden;
-	app.session.save_settings();
-	if !hidden && focus_in(app) {
+/// Keeps the window's column hidden or shown. Hiding hands the keys from
+/// the column back to the focused block, as focus in it would hold it out.
+pub fn set_hidden(app: &mut Tern, hidden: bool) {
+	app.change_chrome(|c| c.sidebar_hidden = hidden);
+	if hidden && focus_in(app) {
 		super::stage::focus_grid(app);
 	}
 	sync(app);
+	app.render();
+}
+
+/// Toggles the column between docked and auto-hidden, if there is one.
+pub fn toggle(app: &mut Tern) {
+	if let Some(hidden) = hidden(app) {
+		set_hidden(app, !hidden);
+	}
 }
 
 /// Whether focus is in the column (or in rail's and studio's head).
@@ -621,7 +643,7 @@ pub fn out(app: &Tern) -> bool {
 
 #[cfg(all(test, native))]
 mod tests {
-	use std::path::PathBuf;
+	use std::{path::PathBuf, rc::Rc};
 
 	use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
 
@@ -638,6 +660,11 @@ mod tests {
 		app.render();
 		app.ui.update(100.0);
 		app
+	}
+
+	fn assert_width(app: &Tern, expected: Option<u16>) {
+		assert_eq!(width(app), expected);
+		assert_eq!(app.session.settings.tabs_width, expected);
 	}
 
 	fn grip(app: &Tern, selector: &str) -> NodeId {
@@ -694,7 +721,7 @@ mod tests {
 		let r = app.ui.rect(grip).raw();
 		assert!(r.w > 0.0, "grip shown by default");
 		drag(&mut app, r.center().x, r.center().y, r.center().x + 84.0);
-		assert_eq!(app.session.settings.tabs_width, Some(320));
+		assert_width(&app, Some(320));
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - 320.0).abs() < 1.0);
 
 		// Turning it off hides the grip and returns to the default width,
@@ -703,10 +730,10 @@ mod tests {
 		app.render();
 		app.ui.update(300.0);
 		assert_eq!(app.ui.rect(grip).raw().w, 0.0);
-		assert_eq!(app.session.settings.tabs_width, Some(320));
+		assert_width(&app, Some(320));
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - COLUMN).abs() < 1.0);
 		drag(&mut app, COLUMN, 300.0, COLUMN + 100.0);
-		assert_eq!(app.session.settings.tabs_width, Some(320), "locked width stays put");
+		assert_width(&app, Some(320));
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - COLUMN).abs() < 1.0);
 
 		app.session.settings.tabs_resizable = true;
@@ -716,7 +743,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_saved_width_applies_on_launch_and_clamps_without_rewriting_the_preference() {
+	fn a_saved_width_applies_on_launch_under_default_settings() {
 		let settings = Settings {
 			layout: Layout::Studio,
 			tabs: TabOrientation::Vertical,
@@ -727,17 +754,8 @@ mod tests {
 		app.ui.set_viewport(1280.0, 800.0, 1.0);
 		app.render();
 		app.ui.update(100.0);
-		assert_eq!(app.session.settings.tabs_width, Some(400));
+		assert_width(&app, Some(400));
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - 400.0).abs() < 1.0);
-
-		app.ui.set_viewport(700.0, 800.0, 1.0);
-		{
-			use stencil_window::Doc;
-			app.tick(200.0);
-		}
-		app.ui.update(200.0);
-		assert_eq!(app.session.settings.tabs_width, Some(400), "saved width kept");
-		assert!((app.ui.rect(app.regions.sidebar).raw().w - 315.0).abs() < 1.0);
 	}
 
 	#[test]
@@ -748,13 +766,51 @@ mod tests {
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - COLUMN).abs() < 1.0);
 
 		drag(&mut app, r.center().x, r.center().y, r.center().x + 84.0);
-		assert_eq!(app.session.settings.tabs_width, Some(320));
+		assert_width(&app, Some(320));
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - 320.0).abs() < 1.0);
 
 		let r = app.ui.rect(grip).raw();
 		dblclick(&mut app, r.center().x, r.center().y);
-		assert_eq!(app.session.settings.tabs_width, None);
+		assert_width(&app, None);
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - COLUMN).abs() < 1.0);
+	}
+
+	/// A step of the drag costs the chrome's styles, not those of every node
+	/// in every open chat: the panes move beside the column with the styles
+	/// they had.
+	#[test]
+	fn dragging_the_edge_moves_the_panes_without_restyling_their_contents() {
+		let vertical = Layout::ALL.map(|layout| (layout, TabOrientation::Vertical, ".tn-vt-grip"));
+		let rail = (Layout::Rail, TabOrientation::Horizontal, ".tn-rail-grip");
+		for (layout, tabs, selector) in vertical.into_iter().chain([rail]) {
+			let mut app = app(layout, tabs);
+			let styles = |app: &Tern| {
+				app.ui
+					.query_all(".tn-pane *")
+					.expect("parses")
+					.into_iter()
+					.map(|node| (node, Rc::clone(&app.ui.node(node).style().computed)))
+					.collect::<Vec<_>>()
+			};
+			let drag_by = |app: &mut Tern, dx: f32| {
+				let at = app.ui.rect(grip(app, selector)).raw().center();
+				drag(app, at.x, at.y, at.x + dx);
+			};
+			// The terminal measures its cells at the first resize.
+			drag_by(&mut app, 20.0);
+			let pane = grip(&app, ".tn-pane");
+			let before = styles(&app);
+			assert!(!before.is_empty(), "{layout:?}: a pane is open");
+			let x = app.ui.rect(pane).raw().x;
+
+			drag_by(&mut app, 60.0);
+			let moved = app.ui.rect(pane).raw().x - x;
+			assert!((moved - 60.0).abs() < 1.0, "{layout:?} {tabs:?}: the pane moved {moved}px");
+			for ((node, old), (same, new)) in before.iter().zip(styles(&app)) {
+				assert_eq!(*node, same);
+				assert!(Rc::ptr_eq(old, &new), "{layout:?} {tabs:?}: {node:?} took a new style");
+			}
+		}
 	}
 
 	#[test]
@@ -764,7 +820,7 @@ mod tests {
 
 		set_width(&mut app, Some(900));
 		app.ui.update(200.0);
-		assert_eq!(app.session.settings.tabs_width, Some(MAX_TABS_WIDTH));
+		assert_width(&app, Some(MAX_TABS_WIDTH));
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - f32::from(MAX_TABS_WIDTH)).abs() < 1.0);
 
 		// Narrowing the window clamps the drawn column without overwriting the
@@ -772,7 +828,7 @@ mod tests {
 		app.ui.set_viewport(700.0, 800.0, 1.0);
 		app.tick(300.0);
 		app.ui.update(300.0);
-		assert_eq!(app.session.settings.tabs_width, Some(MAX_TABS_WIDTH));
+		assert_width(&app, Some(MAX_TABS_WIDTH));
 		assert!((app.ui.rect(app.regions.sidebar).raw().w - 315.0).abs() < 1.0);
 
 		// Widening restores the saved width.
@@ -810,8 +866,47 @@ mod tests {
 		let r = app.ui.rect(grip).raw();
 
 		drag(&mut app, r.center().x, r.center().y, 40.0);
-		assert!(app.session.settings.tabs_autohide, "collapsed to auto-hide");
-		assert_eq!(app.session.settings.tabs_width, Some(300), "previous width kept for reopen");
+		assert_eq!(hidden(&app), Some(true), "collapsed to auto-hide");
+		assert!(app.session.settings.tabs_autohide);
+		assert_width(&app, Some(300));
+	}
+
+	#[test]
+	fn sidebar_changes_only_move_this_window_and_set_defaults_for_new_windows() {
+		let mut a = app(Layout::Studio, TabOrientation::Vertical);
+		let mut b = app(Layout::Studio, TabOrientation::Vertical);
+		set_width(&mut b, Some(280));
+
+		let follow = |a: &Tern, b: &mut Tern| {
+			// Headless windows don't publish their own saves.
+			crate::settings::publish(&a.session.settings);
+			assert!(b.session.follow_saved().is_some(), "the other window takes the save on");
+			b.render();
+			assert_eq!(hidden(b), Some(false));
+			assert_eq!(width(b), Some(280));
+		};
+
+		let grip = grip(&a, ".tn-vt-grip");
+		let r = a.ui.rect(grip).raw();
+		drag(&mut a, r.center().x, r.center().y, r.center().x + 84.0);
+		assert_width(&a, Some(320));
+		follow(&a, &mut b);
+
+		let r = a.ui.rect(grip).raw();
+		drag(&mut a, r.center().x, r.center().y, 40.0);
+		assert_eq!(hidden(&a), Some(true));
+		assert_width(&a, Some(320));
+		follow(&a, &mut b);
+
+		toggle(&mut a);
+		assert_eq!(hidden(&a), Some(false));
+		toggle(&mut a);
+		assert_eq!(hidden(&a), Some(true));
+		follow(&a, &mut b);
+
+		let fresh = Tern::new(Session::new(b.session.settings, PathBuf::from("/tmp"), true));
+		assert_eq!(hidden(&fresh), Some(true));
+		assert_width(&fresh, Some(320));
 	}
 
 	#[test]
@@ -823,12 +918,12 @@ mod tests {
 
 		let r = app.ui.rect(grip).raw();
 		drag(&mut app, r.center().x, r.center().y, r.center().x + 68.0);
-		assert_eq!(app.session.settings.tabs_width, Some(280));
+		assert_width(&app, Some(280));
 		assert!((app.ui.rect(bar).raw().w - 280.0).abs() < 1.0);
 
 		let r = app.ui.rect(grip).raw();
 		dblclick(&mut app, r.center().x, r.center().y);
-		assert_eq!(app.session.settings.tabs_width, None);
+		assert_width(&app, None);
 		assert!((app.ui.rect(bar).raw().w - RAIL_COLUMN).abs() < 1.0);
 	}
 
@@ -840,8 +935,7 @@ mod tests {
 		app.session.settings.widgets = vec![Placed::new("cwd")];
 		app.session.settings.ui_font_size = Some(crate::settings::DEFAULT_FONT * 3 / 2);
 		app.session.settings.density = Density::Islands;
-		app.session.settings.tabs_autohide = true;
-		app.render();
+		set_hidden(&mut app, true);
 		app.ui.update(500.0);
 		let bar = crate::view::widgets::bar(&app);
 		let top = app.ui.rect(bar).raw().y;
@@ -880,9 +974,8 @@ mod tests {
 	#[test]
 	fn autohide_drawer_stays_open_while_dragging_its_grip() {
 		let mut app = app(Layout::Studio, TabOrientation::Vertical);
-		app.session.settings.tabs_autohide = true;
 		app.sidebar.reveal.peek = true;
-		app.render();
+		set_hidden(&mut app, true);
 		app.ui.update(200.0);
 		assert!(out(&app));
 
@@ -910,6 +1003,9 @@ mod tests {
 		app.ui.update(800.0);
 		app.drain_deferred();
 		assert!(out(&app), "drawer stayed out during drag");
+		assert_eq!(width(&app), Some(356));
+		assert_eq!(app.session.window_chrome().tabs_width, None);
+		assert_eq!(app.session.settings.tabs_width, None);
 		app.ui.handle_input(InputEvent::PointerUp {
 			x: r.center().x + 120.0,
 			y: r.center().y,
@@ -920,7 +1016,7 @@ mod tests {
 		app.drain_deferred();
 		app.ui.update(900.0);
 		app.drain_deferred();
-		assert_eq!(app.session.settings.tabs_width, Some(356));
+		assert_width(&app, Some(356));
 	}
 
 	fn pad(dx: f32, dy: f32, phase: ScrollPhase) -> InputEvent {
