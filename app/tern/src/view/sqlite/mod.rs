@@ -5078,6 +5078,11 @@ mod access_tests {
 			assert_eq!(ends(), 0);
 			press(&mut app, if cancel { 2 } else { 1 });
 			assert_eq!(app.close_window, !cancel);
+			assert_eq!(app.close_end_sessions, !cancel && target == guard::Target::WindowEnd);
+			if app.close_window {
+				let end_sessions = std::mem::take(&mut app.close_end_sessions);
+				crate::view::windows::close(&mut app, end_sessions);
+			}
 			assert_eq!(ends(), usize::from(!cancel && target == guard::Target::WindowEnd));
 			assert_eq!(app.system.dialogs().count(), 0);
 		}
